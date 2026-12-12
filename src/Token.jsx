@@ -1,4 +1,4 @@
-import { GROUP } from './board'
+import { GROUP, isGuestPlayer } from './board'
 
 // 동그란 선수 말 (벤치/작전판 공용)
 export default function Token({
@@ -10,10 +10,10 @@ export default function Token({
   className = '',
 }) {
   const groupClass =
-    player.group === GROUP.GUEST
-      ? 'token-guest'
-      : player.group === GROUP.ABSENT
-        ? 'token-absent'
+    player.group === GROUP.ABSENT
+      ? 'token-absent'
+      : isGuestPlayer(player)
+        ? 'token-guest'
         : 'token-attending'
 
   return (
@@ -22,6 +22,7 @@ export default function Token({
       style={style}
       data-player-id={player.id}
       data-group={player.group}
+      data-guest={isGuestPlayer(player) ? 'true' : 'false'}
       onPointerDown={onPointerDown ? (e) => onPointerDown(e, player) : undefined}
     >
       <span className="token-name">{player.name}</span>

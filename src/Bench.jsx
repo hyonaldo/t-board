@@ -1,4 +1,4 @@
-import { GROUP } from './board'
+import { GROUP, isGuestPlayer, sortByName } from './board'
 import Token from './Token'
 
 function Group({
@@ -17,6 +17,8 @@ function Group({
 }) {
   const hover = hoverZone === zoneKey
   const accepts = canAccept ? canAccept() : true
+  const sorted = sortByName(players)
+
   return (
     <section
       className={`group ${hover && accepts ? 'drop-hover' : ''} ${hover && !accepts ? 'drop-blocked' : ''}`}
@@ -28,15 +30,15 @@ function Group({
         <span className={`dot ${dotClass}`} />
         <h2>{title}</h2>
         <span className="badge">
-          {onField > 0 && <em>{onField} 필드 · </em>}
+          {onField > 0 && <em>필드 {onField} · </em>}
           {total}명
         </span>
       </div>
       <div className="token-grid">
-        {players.length === 0 ? (
+        {sorted.length === 0 ? (
           <p className="group-empty">{emptyText}</p>
         ) : (
-          players.map((p) => (
+          sorted.map((p) => (
             <Token
               key={p.id}
               player={p}
@@ -50,19 +52,13 @@ function Group({
   )
 }
 
-export default function Bench({
-  zones,
-  players,
-  totals,
-  dragging,
-  hoverZone,
-  onPointerDown,
-}) {
+export default function Bench({ zones, players, totals, dragging, hoverZone, onPointerDown }) {
   const bench = (group) => players.filter((p) => !p.pos && p.group === group)
   const onField = (group) => players.filter((p) => p.pos && p.group === group).length
+  const guestCount = players.filter((p) => isGuestPlayer(p)).length
 
   const dragGroup = dragging ? players.find((p) => p.id === dragging.id)?.group : null
-  const canDropToBench = () => dragGroup !== null
+  const canDrop = () => dragGroup !== null
 
   return (
     <aside className="bench" aria-label="선수 명단">
@@ -70,7 +66,7 @@ export default function Bench({
         zoneKey="attending"
         title="참석"
         dotClass="dot-attending"
-        emptyText="벤치에 남은 참석 선수가 없습니다"
+        emptyText="참석 명단이 비었습니다"
         players={bench(GROUP.ATTENDING)}
         total={totals.attending}
         onField={onField(GROUP.ATTENDING)}
@@ -78,27 +74,13 @@ export default function Bench({
         dragging={dragging}
         hoverZone={hoverZone}
         onPointerDown={onPointerDown}
-        canAccept={canDropToBench}
-      />
-      <Group
-        zoneKey="guest"
-        title="용병"
-        dotClass="dot-guest"
-        emptyText="용병 명단이 비었습니다"
-        players={bench(GROUP.GUEST)}
-        total={totals.guest}
-        onField={onField(GROUP.GUEST)}
-        zoneRef={zones.guest}
-        dragging={dragging}
-        hoverZone={hoverZone}
-        onPointerDown={onPointerDown}
-        canAccept={canDropToBench}
+        canAccept={canDrop}
       />
       <Group
         zoneKey="absent"
         title="불참"
         dotClass="dot-absent"
-        emptyText="불참 선수가 없습니다"
+        emptyText="끌어다 놓으면 불참으로 바뀝니다"
         players={bench(GROUP.ABSENT)}
         total={totals.absent}
         onField={0}
@@ -106,8 +88,11 @@ export default function Bench({
         dragging={dragging}
         hoverZone={hoverZone}
         onPointerDown={onPointerDown}
-        canAccept={canDropToBench}
+        canAccept={canDrop}
       />
+      <p className="bench-note">
+        참석·불참 사이로 끌어 옮기면 상태가 바뀝니다 · 용병 {guestCount}명 포함
+      </p>
     </aside>
   )
 }

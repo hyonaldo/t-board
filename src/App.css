@@ -211,11 +211,14 @@ body,
   cursor: default;
 }
 
-.action-btn.toggle.active {
-  background: var(--accent);
-  border-color: #7aa7ff;
-  color: #fff;
-  box-shadow: 0 4px 14px rgba(47, 111, 240, 0.4);
+.action-btn.add {
+  background: rgba(47, 111, 240, 0.22);
+  border-color: rgba(122, 167, 255, 0.6);
+  color: #dbe7ff;
+}
+
+.action-btn.add:hover:not(:disabled) {
+  background: rgba(47, 111, 240, 0.34);
 }
 
 .action-btn.danger:hover:not(:disabled) {
@@ -305,6 +308,19 @@ body,
   font-size: 11px;
   color: #64748b;
   padding: 4px 2px;
+}
+
+.bench-note {
+  margin-top: auto;
+  padding: 6px 4px 2px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #5f7286;
+}
+
+/* 명단은 항상 같은 순서(이름순)로 가지런히 */
+.group .token-grid {
+  align-items: flex-start;
 }
 
 /* ---------------- 선수 말 ---------------- */
@@ -539,6 +555,266 @@ body,
   opacity: 0.96;
 }
 
+
+/* ---------------- 선수 관리 모달 ---------------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(4, 8, 13, 0.72);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+
+.modal {
+  width: min(520px, 100%);
+  max-height: min(76dvh, 640px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 18px;
+  background: #131c26;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.6);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modal-head h2 {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.05);
+  color: #dbe6f2;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.modal-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.add-row,
+.edit-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.name-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #eef3f8;
+  font-family: inherit;
+  font-size: 13.5px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.name-input:focus {
+  outline: none;
+  border-color: rgba(122, 167, 255, 0.85);
+  background: rgba(47, 111, 240, 0.12);
+}
+
+.name-input::placeholder {
+  color: #6b7d92;
+}
+
+.guest-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 12px;
+  font-weight: 600;
+  color: #c9d6e4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.guest-check input {
+  accent-color: #f59e0b;
+  cursor: pointer;
+}
+
+.guest-check.on {
+  border-color: rgba(245, 158, 11, 0.8);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+
+.add-btn {
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(122, 167, 255, 0.75);
+  background: var(--accent);
+  color: #fff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.add-btn:hover {
+  background: #3d7bf7;
+}
+
+.modal-note {
+  font-size: 11px;
+  color: #7f92a8;
+  line-height: 1.4;
+}
+
+.modal-note strong {
+  color: #9dc0ff;
+}
+
+.roster-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 700;
+  color: #cfdcea;
+}
+
+.roster-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.roster-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-y: auto;
+  margin: 0 -4px;
+  padding: 0 4px 2px;
+  min-height: 0;
+}
+
+.roster-list li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.roster-list li.editing {
+  background: rgba(47, 111, 240, 0.14);
+}
+
+.roster-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.roster-dot.attending { background: #3b82f6; }
+.roster-dot.guest { background: #f59e0b; }
+.roster-dot.absent { background: #64748b; }
+
+.roster-name {
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.chip-attending {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+.chip-absent {
+  background: rgba(100, 116, 139, 0.22);
+  color: #cbd5e1;
+}
+
+.chip-guest {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+.roster-list .mini-btn {
+  margin-left: auto;
+}
+
+.roster-list .mini-btn + .mini-btn {
+  margin-left: 0;
+}
+
+.mini-btn {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #d7e2ee;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.mini-btn.primary {
+  background: var(--accent);
+  border-color: rgba(122, 167, 255, 0.8);
+  color: #fff;
+}
+
+.mini-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fecaca;
+}
+
 /* ---------------- 토스트 ---------------- */
 .toast {
   position: fixed;
@@ -749,6 +1025,31 @@ body,
 
   .pitch-empty span {
     font-size: 11px;
+  }
+
+  .modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .modal {
+    width: 100%;
+    max-height: 82dvh;
+    border-radius: 18px 18px 0 0;
+    padding: 14px 14px calc(env(safe-area-inset-bottom, 0px) + 14px);
+  }
+
+  .roster-list li {
+    padding: 4px 5px;
+    gap: 6px;
+  }
+
+  .roster-name {
+    font-size: 12.5px;
+  }
+
+  .bench-note {
+    display: none;
   }
 }
 
