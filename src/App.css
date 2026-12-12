@@ -1,0 +1,321 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html, body, #root {
+  height: 100%;
+  background: #10161d;
+  color: #eef3f8;
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+  overflow: hidden;
+}
+
+.app {
+  display: flex;
+  height: 100dvh;
+  width: 100vw;
+}
+
+/* 왼쪽 선수 패널 */
+.sidebar {
+  width: 340px;
+  min-width: 280px;
+  background: #161f29;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.brand h1 {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.brand .subtitle {
+  font-size: 12px;
+  color: #8ea0b5;
+}
+
+.pitch-counter {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.pitch-counter.count-exact {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: #22c55e;
+  color: #86efac;
+}
+
+.pitch-counter.count-over {
+  background: rgba(249, 115, 22, 0.24);
+  border-color: #f97316;
+  color: #fdba74;
+}
+
+.counter-label {
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.counter-num {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.counter-unit {
+  font-size: 12px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 6px;
+}
+
+.tool-btn {
+  flex: 1;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e6edf5;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tool-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.tool-btn.active {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #fff;
+}
+
+.tool-btn.subtle {
+  flex: 0.65;
+  color: #9fb0c4;
+}
+
+.hint {
+  font-size: 11.5px;
+  color: #8ea0b5;
+  line-height: 1.4;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-head h2 {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.badge {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: #9fb0c4;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.dot-attending { background: #2563eb; }
+.dot-guest { background: #f59e0b; }
+.dot-absent { background: #64748b; }
+
+.token-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 동그란 선수 말 */
+.token {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.1;
+  padding: 3px;
+  cursor: grab;
+  touch-action: none;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  transition: transform 0.1s ease;
+  word-break: keep-all;
+}
+
+.token:active {
+  cursor: grabbing;
+}
+
+.token-attending {
+  background: radial-gradient(circle at 30% 30%, #3b82f6, #1d4ed8);
+  color: #ffffff;
+}
+
+.token-guest {
+  background: radial-gradient(circle at 30% 30%, #fbbf24, #d97706);
+  color: #1f1300;
+}
+
+.token-absent {
+  background: radial-gradient(circle at 30% 30%, #64748b, #475569);
+  color: #e2e8f0;
+  border-color: rgba(255, 255, 255, 0.4);
+  opacity: 0.72;
+}
+
+.ghost-origin {
+  opacity: 0.25;
+}
+
+/* 오른쪽 세로 작전판 영역 */
+.pitch-area {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.pitch-wrap {
+  height: 100%;
+  max-height: 96dvh;
+  aspect-ratio: 68 / 105;
+  max-width: 100%;
+  display: flex;
+}
+
+.pitch {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      #1f7a3f 0%,
+      #1f7a3f 10%,
+      #248847 10%,
+      #248847 20%
+    );
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+}
+
+.pitch-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pitch-floating-count {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 5;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
+.pitch-floating-count.count-exact {
+  background: rgba(22, 163, 74, 0.9);
+}
+
+.pitch-floating-count.count-over {
+  background: rgba(234, 88, 12, 0.9);
+}
+
+.token-on-pitch {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 10;
+}
+
+.token-dragging {
+  position: fixed;
+  transform: translate(-50%, -50%) scale(1.1);
+  z-index: 999;
+  pointer-events: none;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
+}
+
+/* 모바일(세로 화면) 대응: 좌우가 좁으면 왼쪽 패널을 좁히되 한 화면에 유지 */
+@media (max-width: 720px) {
+  .sidebar {
+    width: 155px;
+    min-width: 140px;
+    padding: 10px 8px;
+    gap: 8px;
+  }
+
+  .brand h1 { font-size: 15px; }
+  .brand .subtitle { display: none; }
+  .pitch-counter { padding: 3px 8px; }
+  .counter-num { font-size: 16px; }
+  .toolbar { flex-direction: column; }
+  .hint { display: none; }
+
+  .token {
+    width: 44px;
+    height: 44px;
+    font-size: 10.5px;
+  }
+
+  .pitch-area {
+    padding: 8px;
+  }
+}
