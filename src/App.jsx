@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FIELD_TARGET,
   GROUP,
+  MAX_NAME_LENGTH,
   POLL_INTERVAL_MS,
   SYNC_API_URL,
   clampPitchX,
@@ -15,6 +16,7 @@ import {
 } from './board'
 import Bench from './Bench'
 import Pitch from './Pitch'
+import RosterDialog from './RosterDialog'
 import Token from './Token'
 import { saveBoardImage } from './capture'
 
@@ -27,20 +29,23 @@ const SYNC_LABEL = {
 
 const DOUBLE_TAP_MS = 380
 
+function makeId() {
+  return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+}
+
 export default function App() {
   const [players, setPlayers] = useState(loadPlayers)
-  const [toggleMode, setToggleMode] = useState(false)
   const [drag, setDrag] = useState(null)
   const [hoverZone, setHoverZone] = useState(null)
   const [syncStatus, setSyncStatus] = useState('connecting')
   const [undoDepth, setUndoDepth] = useState(0)
   const [toast, setToast] = useState(null)
   const [capturing, setCapturing] = useState(false)
+  const [rosterOpen, setRosterOpen] = useState(false)
 
   const pitchRef = useRef(null)
   const zoneRefs = {
     attending: useRef(null),
-    guest: useRef(null),
     absent: useRef(null),
   }
   const dragRef = useRef(null)
@@ -50,11 +55,9 @@ export default function App() {
   const savingCountRef = useRef(0)
   const toastTimerRef = useRef(0)
   const lastTapRef = useRef(null)
-  const toggleModeRef = useRef(toggleMode)
   const writeChainRef = useRef(Promise.resolve())
 
   playersRef.current = players
-  toggleModeRef.current = toggleMode
 
   const showToast = useCallback((message) => {
     setToast(message)
@@ -186,7 +189,7 @@ export default function App() {
     ) {
       return 'pitch'
     }
-    for (const key of ['attending', 'guest', 'absent']) {
+    for (const key of ['attending', 'absent']) {
       const el = zoneRefs[key].current
       if (!el) continue
       const r = el.getBoundingClientRect()
@@ -218,23 +221,16 @@ export default function App() {
       dragRef.current = null
       setDrag(null)
       setHoverZone(null)
-      if (!current) return
+      if (!current || !current.moved) return
 
-      const player = playersRef.current.find((p) => p.id === current.id)
-      if (!player) return
-
-      // 참/불 전환 모드에서 탭 → 참석 ↔ 불참
-      if (toggleModeRef.current && !current.moved) {
-        toggleGroup(player)
-        return
-      }
-
-      if (!current.moved) return
       // 실제로 움직인 드래그 뒤에는 더블탭 판정을 초기화한다
       lastTapRef.current = null
 
+      const player = playersRef.current.find((p) => p.id === current.id)
+      if (!player) return
       const zone = zoneAt(e.clientX, e.clientY)
 
+      // 1) 작전판에 놓기 — 불참 선수는 자동으로 참석으로 바뀐다
       if (zone === 'pitch') {
         const rect = pitchRef.current.getBoundingClientRect()
         const xPct = ((e.clientX - rect.left) / rect.width) * 100
@@ -244,7 +240,7 @@ export default function App() {
         commitPlayers((prev) =>
           prev.map((p) =>
             p.id === current.id
-              ? { ...p, pos, group: p.group === GROUP.ABSENT ? GROUP.ATTENDING : p.group }
+              ? { ...p, pos, group: GROUP.ATTENDING }
               : p,
           ),
         )
@@ -253,29 +249,32 @@ export default function App() {
         return
       }
 
-      // 불참 명단 위에 놓으면 불참 처리
-      if (zone === 'absent' && player.group !== GROUP.GUEST) {
+      // 2) 불참 영역에 놓기 — 참석/필드 선수는 불참으로 바뀐다
+      if (zone === 'absent') {
+        if (player.group === GROUP.ABSENT && !player.pos) return
         commitPlayers((prev) =>
           prev.map((p) =>
             p.id === current.id ? { ...p, group: GROUP.ABSENT, pos: null } : p,
           ),
         )
-        showToast(`${player.name} · 불참 처리`)
+        showToast(`${player.name} · 불참`)
         return
       }
 
-      // 참석 명단 위에 놓으면 참석 처리
-      if (zone === 'attending' && player.group === GROUP.ABSENT) {
+      // 3) 참석 영역에 놓기 — 불참 선수는 참석으로 바뀌고, 필드 선수는 벤치로 돌아온다
+      if (zone === 'attending') {
+        if (player.group === GROUP.ATTENDING && !player.pos) return
+        const converted = player.group === GROUP.ABSENT
         commitPlayers((prev) =>
           prev.map((p) =>
             p.id === current.id ? { ...p, group: GROUP.ATTENDING, pos: null } : p,
           ),
         )
-        showToast(`${player.name} · 참석 처리`)
+        showToast(converted ? `${player.name} · 불참 → 참석` : `${player.name} · 벤치로`)
         return
       }
 
-      // 작전판 밖으로 끌어내면 벤치로 복귀
+      // 4) 그 밖으로 끌어내면 벤치로 복귀 (상태는 그대로)
       if (player.pos) {
         commitPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: null } : p)))
         showToast(`${player.name} · 벤치로`)
@@ -296,31 +295,14 @@ export default function App() {
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (rosterOpen) return
         e.preventDefault()
         undo()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [undo])
-
-  const toggleGroup = (player) => {
-    if (player.group === GROUP.GUEST) {
-      showToast('용병은 참/불참 전환 대상이 아닙니다')
-      return
-    }
-    if (player.group === GROUP.ATTENDING) {
-      commitPlayers((prev) =>
-        prev.map((p) => (p.id === player.id ? { ...p, group: GROUP.ABSENT, pos: null } : p)),
-      )
-      showToast(`${player.name} · 불참`)
-    } else {
-      commitPlayers((prev) =>
-        prev.map((p) => (p.id === player.id ? { ...p, group: GROUP.ATTENDING } : p)),
-      )
-      showToast(`${player.name} · 참석`)
-    }
-  }
+  }, [undo, rosterOpen])
 
   const startDrag = (e, player) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -360,11 +342,50 @@ export default function App() {
   }
 
   const resetAll = () => {
-    const ok = window.confirm('명단을 처음 상태로 되돌립니다. 계속할까요?')
+    const ok = window.confirm('명단을 처음 상태로 되돌립니다. 추가한 말은 사라집니다. 계속할까요?')
     if (!ok) return
     commitPlayers(createInitialPlayers())
-    setToggleMode(false)
     showToast('초기 명단으로 되돌렸습니다')
+  }
+
+  const addPlayer = (rawName, isGuest) => {
+    const name = String(rawName || '').trim().slice(0, MAX_NAME_LENGTH)
+    if (!name) {
+      showToast('이름을 입력해 주세요')
+      return false
+    }
+    if (playersRef.current.some((p) => p.name === name)) {
+      showToast(`'${name}' 은(는) 이미 명단에 있습니다`)
+      return false
+    }
+    commitPlayers((prev) => [
+      ...prev,
+      { id: makeId(), name, group: GROUP.ATTENDING, guest: Boolean(isGuest), pos: null },
+    ])
+    showToast(`${name} 추가 · 참석 명단`)
+    return true
+  }
+
+  const renamePlayer = (id, rawName) => {
+    const name = String(rawName || '').trim().slice(0, MAX_NAME_LENGTH)
+    if (!name) {
+      showToast('이름을 입력해 주세요')
+      return false
+    }
+    if (playersRef.current.some((p) => p.id !== id && p.name === name)) {
+      showToast(`'${name}' 은(는) 이미 명단에 있습니다`)
+      return false
+    }
+    commitPlayers((prev) => prev.map((p) => (p.id === id ? { ...p, name } : p)))
+    showToast('이름을 바꿨습니다')
+    return true
+  }
+
+  const deletePlayer = (player) => {
+    const ok = window.confirm(`'${player.name}' 말을 명단에서 뺍니다. 계속할까요?`)
+    if (!ok) return
+    commitPlayers((prev) => prev.filter((p) => p.id !== player.id))
+    showToast(`${player.name} 삭제`)
   }
 
   const capture = async () => {
@@ -412,14 +433,13 @@ export default function App() {
         <div className="actions">
           <button
             type="button"
-            className={`action-btn toggle ${toggleMode ? 'active' : ''}`}
-            onClick={() => setToggleMode((v) => !v)}
-            aria-pressed={toggleMode}
-            title="켜 두면 말을 탭할 때 참석 ↔ 불참이 바뀝니다"
+            className="action-btn add"
+            onClick={() => setRosterOpen(true)}
+            title="선수 말 추가·이름 변경·삭제"
           >
-            <span className="icon" aria-hidden="true">⇄</span>
-            <span className="btn-label">{toggleMode ? '전환 중' : '참/불 전환'}</span>
-            <span className="btn-label-short">{toggleMode ? '해제' : '전환'}</span>
+            <span className="icon" aria-hidden="true">＋</span>
+            <span className="btn-label">말 추가</span>
+            <span className="btn-label-short">추가</span>
           </button>
           <button
             type="button"
@@ -467,9 +487,7 @@ export default function App() {
           onPointerDown={startDrag}
         />
         <p className="pitch-caption">
-          {toggleMode
-            ? '참/불 전환 모드 — 말을 탭하면 참석 ↔ 불참'
-            : '말을 끌어 배치 · 불참 선수도 그대로 끌어오면 참석 전환 · 작전판 말 두 번 탭하면 벤치 복귀'}
+          말을 끌어 배치 · 불참 선수는 끌어오면 참석 · 불참 영역에 놓으면 불참 · 작전판 말 두 번 탭하면 벤치 복귀
         </p>
       </main>
 
@@ -483,10 +501,16 @@ export default function App() {
       />
 
       {draggedPlayer && drag?.moved && (
-        <Token
-          player={draggedPlayer}
-          floating
-          style={{ left: drag.clientX, top: drag.clientY }}
+        <Token player={draggedPlayer} floating style={{ left: drag.clientX, top: drag.clientY }} />
+      )}
+
+      {rosterOpen && (
+        <RosterDialog
+          players={players}
+          onAdd={addPlayer}
+          onRename={renamePlayer}
+          onDelete={deletePlayer}
+          onClose={() => setRosterOpen(false)}
         />
       )}
 
