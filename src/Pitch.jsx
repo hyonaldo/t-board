@@ -75,6 +75,8 @@ export default function Pitch({
   dragMoved,
   dragGroup,
   dropActive,
+  dropPoint,
+  landedId,
   onPointerDown,
   onBackgroundPointerDown,
   children,
@@ -106,11 +108,21 @@ export default function Pitch({
             key={p.id}
             player={p}
             className="token-on-pitch"
+            source="pitch"
+            landed={landedId === p.id}
             ghost={dragPlayerId === p.id && dragMoved}
             style={{ left: `${p.pos.x}%`, top: `${posYToScreenY(p.pos.y)}%` }}
             onPointerDown={onPointerDown}
           />
         ))}
+
+        {dropActive && dropPoint && (
+          <div
+            className="drop-marker"
+            aria-hidden="true"
+            style={{ left: `${dropPoint.x}%`, top: `${dropPoint.y}%` }}
+          />
+        )}
 
         {showConvertHint && (
           <div className="pitch-convert-hint" aria-hidden="true">

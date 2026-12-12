@@ -42,6 +42,8 @@ export default function App() {
   const [toast, setToast] = useState(null)
   const [capturing, setCapturing] = useState(false)
   const [rosterOpen, setRosterOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [landedId, setLandedId] = useState(null)
 
   const pitchRef = useRef(null)
   const zoneRefs = {
@@ -54,6 +56,8 @@ export default function App() {
   const lastSyncedAtRef = useRef(0)
   const savingCountRef = useRef(0)
   const toastTimerRef = useRef(0)
+  const landedTimerRef = useRef(0)
+  const menuRef = useRef(null)
   const lastTapRef = useRef(null)
   const writeChainRef = useRef(Promise.resolve())
 
@@ -64,6 +68,31 @@ export default function App() {
     window.clearTimeout(toastTimerRef.current)
     toastTimerRef.current = window.setTimeout(() => setToast(null), 1800)
   }, [])
+
+  // 드롭 성공을 눈으로 확인할 수 있게 착지한 말을 잠깐 튀게 한다
+  const markLanded = useCallback((id, pattern = 12) => {
+    setLandedId(id)
+    window.clearTimeout(landedTimerRef.current)
+    landedTimerRef.current = window.setTimeout(() => setLandedId(null), 650)
+    if (navigator.vibrate) navigator.vibrate(pattern)
+  }, [])
+
+  // 더보기 메뉴 바깥 클릭 / Esc 로 닫기
+  useEffect(() => {
+    if (!menuOpen) return
+    const onDown = (e) => {
+      if (!menuRef.current?.contains(e.target)) setMenuOpen(false)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') setMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [menuOpen])
 
   // 로컬 캐시 저장
   useEffect(() => {
@@ -190,15 +219,29 @@ export default function App() {
     ) {
       return 'pitch'
     }
+    // 명단 영역은 위아래로 넉넉히 잡아, 경계 근처에 놓아도 정확히 넣은 것으로 인지되게 한다.
+    // 두 영역이 겹치는 구간에서는 중심이 더 가까운 쪽을 고른다.
+    let best = null
+    let bestDist = Infinity
     for (const key of ['attending', 'absent']) {
       const el = zoneRefs[key].current
       if (!el) continue
       const r = el.getBoundingClientRect()
-      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-        return key
+      const padY = 20
+      if (
+        clientX >= r.left - 8 &&
+        clientX <= r.right + 8 &&
+        clientY >= r.top - padY &&
+        clientY <= r.bottom + padY
+      ) {
+        const dist = Math.abs(clientY - (r.top + r.bottom) / 2)
+        if (dist < bestDist) {
+          bestDist = dist
+          best = key
+        }
       }
     }
-    return null
+    return best
   }, [])
 
   // 드래그 중 전역 포인터 이동/종료 처리
@@ -210,19 +253,85 @@ export default function App() {
       if (!current) return
       const dx = e.clientX - current.startX
       const dy = e.clientY - current.startY
+
+      // 캐러셀(가로로 넘치는 명단)에서 시작한 손짓 판정:
+      //  - 가로로 끌면 스크롤이다. 천천히 잡고 끌어도 1:1로 따라와야 한다.
+      //  - 세로로 끌면 말을 빼내는 드래그다.
+      // 터치는 CSS touch-action: pan-x 가 네이티브 스크롤을 맡고,
+      // 마우스는 여기서 scrollLeft 를 직접 1:1로 움직인다.
+      if (current.mode === 'pending' && current.isCarousel) {
+        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          if (current.pointerType === 'mouse') {
+            const next = { ...current, mode: 'scroll', clientX: e.clientX, clientY: e.clientY }
+            dragRef.current = next
+            setDrag(next)
+            if (current.gridEl) current.gridEl.scrollLeft = current.startScrollLeft - dx
+          } else {
+            // 네이티브 가로 스크롤이 이어받는다. 말 드래그는 여기서 취소.
+            dragRef.current = null
+            setDrag(null)
+            setHoverZone(null)
+          }
+          return
+        }
+        if (Math.abs(dy) <= 8 && Math.hypot(dx, dy) <= 14) {
+          const next = { ...current, clientX: e.clientX, clientY: e.clientY }
+          dragRef.current = next
+          setDrag(next)
+          return
+        }
+        const next = { ...current, mode: 'drag', moved: true, clientX: e.clientX, clientY: e.clientY }
+        dragRef.current = next
+        setDrag(next)
+        setHoverZone(zoneAt(e.clientX, e.clientY))
+        return
+      }
+
+      if (current.mode === 'scroll') {
+        if (current.gridEl) current.gridEl.scrollLeft = current.startScrollLeft - dx
+        const next = { ...current, clientX: e.clientX, clientY: e.clientY }
+        dragRef.current = next
+        setDrag(next)
+        return
+      }
+
       const moved = current.moved || Math.hypot(dx, dy) > 6
-      const next = { ...current, clientX: e.clientX, clientY: e.clientY, moved }
+      const next = {
+        ...current,
+        mode: moved ? 'drag' : current.mode,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        moved,
+      }
       dragRef.current = next
       setDrag(next)
-      setHoverZone(moved ? zoneAt(e.clientX, e.clientY) : null)
+      const zone = moved ? zoneAt(e.clientX, e.clientY) : null
+      setHoverZone(zone)
+
+      // 명단 캐러셀 가장자리에 말을 들고 가면 그쪽으로 살살 스크롤해 넣을 자리를 보여준다
+      if (moved && (zone === 'attending' || zone === 'absent')) {
+        const grid = zoneRefs[zone].current?.querySelector('.token-grid')
+        if (grid && grid.scrollWidth > grid.clientWidth + 4) {
+          const r = grid.getBoundingClientRect()
+          if (e.clientX < r.left + 36) grid.scrollLeft -= 10
+          else if (e.clientX > r.right - 36) grid.scrollLeft += 10
+        }
+      }
     }
 
-    const onUp = (e) => {
-      const current = dragRef.current
+    const finish = () => {
       dragRef.current = null
       setDrag(null)
       setHoverZone(null)
-      if (!current || !current.moved) return
+    }
+
+    // 브라우저가 스크롤을 가져가거나 제스처가 취소되면 드롭으로 처리하지 않는다
+    const onCancel = () => finish()
+
+    const onUp = (e) => {
+      const current = dragRef.current
+      finish()
+      if (!current || current.mode !== 'drag' || !current.moved) return
 
       // 실제로 움직인 드래그 뒤에는 더블탭 판정을 초기화한다
       lastTapRef.current = null
@@ -245,50 +354,66 @@ export default function App() {
               : p,
           ),
         )
-        if (converted) showToast(`${player.name} · 불참 → 참석`)
-        if (navigator.vibrate) navigator.vibrate(8)
+        showToast(converted ? `✓ ${player.name} · 불참 → 참석 · 필드 배치` : `✓ ${player.name} · 필드 배치`)
+        markLanded(current.id, 14)
         return
       }
 
       // 2) 불참 영역에 놓기 — 참석/필드 선수는 불참으로 바뀐다
       if (zone === 'absent') {
-        if (player.group === GROUP.ABSENT && !player.pos) return
+        if (player.group === GROUP.ABSENT && !player.pos) {
+          showToast(`${player.name} · 이미 불참 명단`)
+          markLanded(current.id, 6)
+          return
+        }
         commitPlayers((prev) =>
           prev.map((p) =>
             p.id === current.id ? { ...p, group: GROUP.ABSENT, pos: null } : p,
           ),
         )
-        showToast(`${player.name} · 불참`)
+        showToast(`✓ ${player.name} · 불참 명단에 넣음`)
+        markLanded(current.id, [10, 40, 10])
         return
       }
 
       // 3) 참석 영역에 놓기 — 불참 선수는 참석으로 바뀌고, 필드 선수는 벤치로 돌아온다
       if (zone === 'attending') {
-        if (player.group === GROUP.ATTENDING && !player.pos) return
+        if (player.group === GROUP.ATTENDING && !player.pos) {
+          showToast(`${player.name} · 이미 참석 명단`)
+          markLanded(current.id, 6)
+          return
+        }
         const converted = player.group === GROUP.ABSENT
         commitPlayers((prev) =>
           prev.map((p) =>
             p.id === current.id ? { ...p, group: GROUP.ATTENDING, pos: null } : p,
           ),
         )
-        showToast(converted ? `${player.name} · 불참 → 참석` : `${player.name} · 벤치로`)
+        showToast(converted ? `✓ ${player.name} · 불참 → 참석 명단에 넣음` : `✓ ${player.name} · 참석 명단으로 복귀`)
+        markLanded(current.id, 12)
         return
       }
 
       // 4) 그 밖으로 끌어내면 벤치로 복귀 (상태는 그대로)
       if (player.pos) {
         commitPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: null } : p)))
-        showToast(`${player.name} · 벤치로`)
+        showToast(`✓ ${player.name} · 벤치로 복귀`)
+        markLanded(current.id, 10)
+        return
       }
+
+      // 놓을 곳이 아닌 곳에 놓으면 원래 자리로 돌아갔다는 것을 알려준다
+      showToast(`${player.name} · 원래 자리로 돌아감`)
+      markLanded(current.id, 6)
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('pointercancel', onCancel)
     return () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('pointercancel', onCancel)
     }
   })
 
@@ -305,9 +430,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [undo, rosterOpen])
 
-  const startDrag = (e, player) => {
+  const startDrag = (e, player, source = 'bench') => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
-    e.preventDefault()
+
+    const gridEl = source === 'bench' ? e.currentTarget?.closest('.token-grid') : null
+    const isCarousel = Boolean(gridEl && gridEl.scrollWidth > gridEl.clientWidth + 4)
+
+    // 캐러셀 안의 말은 가로 스크롤을 막지 않는다. 세로로 끌 때만 말 드래그가 된다.
+    // 작전판 말과 (캐러셀이 아닌) 명단 말은 바로 드래그한다.
+    if (!isCarousel || e.pointerType === 'mouse') e.preventDefault()
 
     const now = performance.now()
     const tap = lastTapRef.current
@@ -316,13 +447,20 @@ export default function App() {
       lastTapRef.current = null
       setDrag(null)
       commitPlayers((prev) => prev.map((p) => (p.id === player.id ? { ...p, pos: null } : p)))
-      showToast(`${player.name} · 벤치로`)
+      showToast(`✓ ${player.name} · 벤치로 복귀`)
+      markLanded(player.id, 10)
       return
     }
     lastTapRef.current = { id: player.id, t: now }
 
     const next = {
       id: player.id,
+      source,
+      pointerType: e.pointerType || 'mouse',
+      isCarousel,
+      gridEl,
+      startScrollLeft: gridEl ? gridEl.scrollLeft : 0,
+      mode: isCarousel ? 'pending' : 'drag',
       startX: e.clientX,
       startY: e.clientY,
       clientX: e.clientX,
@@ -408,6 +546,14 @@ export default function App() {
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
 
   const draggedPlayer = drag ? players.find((p) => p.id === drag.id) : null
+  const dropPoint = (() => {
+    if (!drag?.moved || hoverZone !== 'pitch' || !pitchRef.current) return null
+    const r = pitchRef.current.getBoundingClientRect()
+    return {
+      x: Math.max(5, Math.min(95, ((drag.clientX - r.left) / r.width) * 100)),
+      y: Math.max(6, Math.min(94, ((drag.clientY - r.top) / r.height) * 100)),
+    }
+  })()
 
   return (
     <div className="app">
@@ -426,9 +572,11 @@ export default function App() {
             <strong className="counter-num">{onPitchCount}</strong>
             <span className="counter-unit">/ {FIELD_TARGET}명</span>
           </span>
-          <span className={`sync-badge sync-${syncStatus}`} data-sync={syncStatus}>
-            {SYNC_LABEL[syncStatus]}
-          </span>
+          {syncStatus !== 'synced' && (
+            <span className={`sync-badge sync-${syncStatus}`} data-sync={syncStatus}>
+              {SYNC_LABEL[syncStatus]}
+            </span>
+          )}
         </div>
 
         <div className="actions">
@@ -439,8 +587,7 @@ export default function App() {
             title="선수 말 추가·이름 변경·삭제"
           >
             <span className="icon" aria-hidden="true">＋</span>
-            <span className="btn-label">말 추가</span>
-            <span className="btn-label-short">추가</span>
+            <span>말 추가</span>
           </button>
           <button
             type="button"
@@ -448,32 +595,51 @@ export default function App() {
             onClick={undo}
             disabled={undoDepth === 0}
             title="되돌리기 (Ctrl+Z)"
+            aria-label="되돌리기"
           >
             <span className="icon" aria-hidden="true">↶</span>
             <span className="btn-label">되돌리기</span>
-            <span className="btn-label-short">되돌림</span>
           </button>
-          <button type="button" className="action-btn" onClick={clearPitch} title="작전판만 비우기">
-            <span className="icon" aria-hidden="true">⌫</span>
-            <span className="btn-label">필드 비우기</span>
-            <span className="btn-label-short">비우기</span>
-          </button>
-          <button
-            type="button"
-            className="action-btn"
-            onClick={capture}
-            disabled={capturing}
-            title="현재 작전판을 이미지로 저장"
-          >
-            <span className="icon" aria-hidden="true">⤓</span>
-            <span className="btn-label">이미지 저장</span>
-            <span className="btn-label-short">저장</span>
-          </button>
-          <button type="button" className="action-btn danger" onClick={resetAll} title="명단 초기화">
-            <span className="icon" aria-hidden="true">⟲</span>
-            <span className="btn-label">초기화</span>
-            <span className="btn-label-short">초기화</span>
-          </button>
+          <div className="menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="action-btn"
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="더보기"
+              title="더보기"
+            >
+              <span className="icon" aria-hidden="true">⋯</span>
+            </button>
+            {menuOpen && (
+              <div className="menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { setMenuOpen(false); void capture() }}
+                  disabled={capturing}
+                >
+                  ⤓ 이미지 저장
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { setMenuOpen(false); clearPitch() }}
+                >
+                  ⌫ 필드 비우기
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="danger"
+                  onClick={() => { setMenuOpen(false); resetAll() }}
+                >
+                  ⟲ 명단 초기화
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -485,11 +651,10 @@ export default function App() {
           dragMoved={drag?.moved}
           dragGroup={draggedPlayer?.group}
           dropActive={Boolean(drag?.moved && hoverZone === 'pitch')}
+          dropPoint={dropPoint}
+          landedId={landedId}
           onPointerDown={startDrag}
         />
-        <p className="pitch-caption">
-          말을 끌어 배치 · 불참 선수는 끌어오면 참석 · 불참 영역에 놓으면 불참 · 작전판 말 두 번 탭하면 벤치 복귀
-        </p>
       </main>
 
       <Bench
@@ -499,9 +664,10 @@ export default function App() {
         dragging={drag}
         hoverZone={hoverZone}
         onPointerDown={startDrag}
+        landedId={landedId}
       />
 
-      {draggedPlayer && drag?.moved && (
+      {draggedPlayer && drag?.moved && drag.mode === 'drag' && (
         <Token player={draggedPlayer} floating style={{ left: drag.clientX, top: drag.clientY }} />
       )}
 
