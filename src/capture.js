@@ -1,8 +1,8 @@
-import { GROUP, posYToScreenY } from './board'
+import { GROUP, isGuestPlayer, posYToScreenY } from './board'
 
 const TOKEN_COLORS = {
   [GROUP.ATTENDING]: ['#5b9bf8', '#1d4ed8', '#ffffff'],
-  [GROUP.GUEST]: ['#fcd34d', '#d97706', '#1f1300'],
+  guest: ['#fcd34d', '#d97706', '#1f1300'],
   [GROUP.ABSENT]: ['#94a3b8', '#475569', '#f1f5f9'],
 }
 
@@ -118,7 +118,9 @@ export async function saveBoardImage(pitchEl, players) {
   for (const p of onPitch) {
     const cx = (p.pos.x / 100) * W
     const cy = top + (posYToScreenY(p.pos.y) / 100) * H
-    const [light, dark, textColor] = TOKEN_COLORS[p.group] || TOKEN_COLORS[GROUP.ATTENDING]
+    const [light, dark, textColor] =
+      TOKEN_COLORS[isGuestPlayer(p) && p.group !== GROUP.ABSENT ? 'guest' : p.group] ||
+      TOKEN_COLORS[GROUP.ATTENDING]
 
     ctx.save()
     ctx.shadowColor = 'rgba(0,0,0,0.45)'

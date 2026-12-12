@@ -108,6 +108,19 @@ export function sortByName(list) {
   )
 }
 
+// 참석/불참 캐러셀 정렬 규칙: 용병이 맨 앞 그룹(용병끼리 이름순),
+// 그 뒤 일반 선수는 용병을 빼고 이름순. 드롭 자리 표시도 이 규칙으로 계산한다.
+export function compareBenchPlayers(a, b) {
+  const guestA = isGuestPlayer(a) ? 0 : 1
+  const guestB = isGuestPlayer(b) ? 0 : 1
+  if (guestA !== guestB) return guestA - guestB
+  return String(a.name).localeCompare(String(b.name), 'ko-KR', { numeric: true })
+}
+
+export function sortBenchPlayers(list) {
+  return [...list].sort(compareBenchPlayers)
+}
+
 // 상대 진영(y < 50)에 남아 있는 말을 하프라인 안쪽으로 정리한다.
 export function normalizeToHalfCourt(list) {
   let changed = false
