@@ -11,6 +11,7 @@
 //
 // 동기화 API는 가로채서 가짜 상태로 대체한다. 운영 데이터는 건드리지 않는다.
 
+import fs from 'node:fs'
 import { chromium } from 'playwright-core'
 
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:4173'
@@ -396,11 +397,132 @@ async function legacyTests(browser) {
   await context.close()
 }
 
+async function brandAndShareTests(browser) {
+  console.log('\n== 로고·공유 썸네일 ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+  })
+
+  // 1) 상단 왼쪽 로고
+  const brand = page.locator('.brand-mark')
+  const isImg = (await brand.count()) === 1 && (await brand.evaluate((el) => el.tagName === 'IMG' && el.naturalWidth > 0))
+  check('상단 로고 이미지 표시(축구공 대체)', isImg)
+  const style = await brand.evaluate((el) => {
+    const s = getComputedStyle(el)
+    const r = el.getBoundingClientRect()
+    return { radius: s.borderRadius, w: r.width, h: r.height }
+  })
+  check(
+    '상단 로고 원형·정사각',
+    Math.abs(style.w - style.h) < 1 && style.w >= 24 && (style.radius === '50%' || parseFloat(style.radius) >= style.w / 2 - 0.5),
+    JSON.stringify(style),
+  )
+  const insideBar = await page.evaluate(() => {
+    const img = document.querySelector('.brand-mark').getBoundingClientRect()
+    const bar = document.querySelector('.topbar').getBoundingClientRect()
+    return img.top >= bar.top - 0.5 && img.bottom <= bar.bottom + 0.5 && img.left >= bar.left - 0.5
+  })
+  check('상단 로고가 상단 바 안에 들어감', insideBar)
+
+  // 최상단 왼쪽 모서리가 실제로 로고 자리인지 (문서 순서상 첫 요소)
+  const firstInTopbar = await page.evaluate(() => {
+    const bar = document.querySelector('.topbar')
+    const first = bar.querySelector('.brand-mark')
+    return Boolean(first && first.getBoundingClientRect().left <= bar.getBoundingClientRect().left + 24)
+  })
+  check('로고가 상단 바 왼쪽 끝에 위치', firstInTopbar)
+
+  // 2) 아이콘 파일 응답 및 크기
+  const origin = BASE_URL.replace(/\/$/, '')
+  for (const [name, w, h] of [
+    ['/favicon-32.png', 32, 32],
+    ['/favicon-16.png', 16, 16],
+    ['/apple-touch-icon.png', 180, 180],
+    ['/logo-tfc.png', 512, 512],
+    ['/og-image.png', 1200, 630],
+  ]) {
+    const res = await page.request.get(origin + name)
+    const buf = await res.body()
+    const okPng = buf.length > 100 && buf.slice(1, 4).toString() === 'PNG'
+    const width = buf.readUInt32BE(16)
+    const height = buf.readUInt32BE(20)
+    check(`${name} 200 + PNG ${w}x${h}`, res.status() === 200 && okPng && width === w && height === h, `status=${res.status()} ${width}x${height}`)
+  }
+  const iconLink = await page.evaluate(() => ({
+    icon: document.querySelector('link[rel="icon"]')?.getAttribute('href') || '',
+    apple: document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href') || '',
+  }))
+  check('index.html 아이콘 링크(favicon·apple-touch) 교체', iconLink.icon.includes('favicon-32.png') && iconLink.apple.includes('apple-touch-icon.png'), JSON.stringify(iconLink))
+
+  // 3) OG / Twitter 메타태그
+  const meta = await page.evaluate(() => {
+    const out = {}
+    for (const m of document.querySelectorAll('meta[property^="og:"], meta[name^="twitter:"]')) {
+      out[m.getAttribute('property') || m.getAttribute('name')] = m.getAttribute('content')
+    }
+    return out
+  })
+  const ABS = 'https://t-board-sooty.vercel.app'
+  check('og:image 절대 URL', meta['og:image'] === `${ABS}/og-image.png?v=1`, meta['og:image'])
+  check('og:image:width/height 1200x630', meta['og:image:width'] === '1200' && meta['og:image:height'] === '630')
+  check('og:title/description/url 설정', Boolean(meta['og:title']?.includes('T-Board')) && Boolean(meta['og:description']) && meta['og:url'] === `${ABS}/`, JSON.stringify({ t: meta['og:title'], u: meta['og:url'] }))
+  check('twitter:card summary_large_image + twitter:image', meta['twitter:card'] === 'summary_large_image' && meta['twitter:image'] === meta['og:image'])
+
+  // 4) 실제 og-image.png 로드 (1200x630)
+  const ogLoaded = await page.evaluate(async (src) => {
+    const img = new Image()
+    img.src = src
+    try {
+      await img.decode()
+    } catch {
+      return null
+    }
+    return { w: img.naturalWidth, h: img.naturalHeight }
+  }, `${origin}/og-image.png`)
+  check('공유 썸네일 이미지 로드 1200x630', ogLoaded?.w === 1200 && ogLoaded?.h === 630, JSON.stringify(ogLoaded))
+
+  // 5) 이미지 저장 PNG 머리말에 로고(빨간 링)가 들어가는지
+  const dlPromise = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
+  await page.getByRole('button', { name: '더보기' }).click()
+  await page.getByRole('menuitem', { name: /이미지 저장/ }).click()
+  const dl = await dlPromise
+  if (dl) {
+    const file = `/tmp/tboard-branded-${Date.now()}.png`
+    await dl.saveAs(file)
+    const b64 = fs.readFileSync(file).toString('base64')
+    const redPixels = await page.evaluate(async (data) => {
+      const img = new Image()
+      img.src = `data:image/png;base64,${data}`
+      await img.decode()
+      const c = document.createElement('canvas')
+      c.width = img.naturalWidth
+      c.height = img.naturalHeight
+      const ctx = c.getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      const headerH = Math.floor(img.naturalHeight * 0.12)
+      const d = ctx.getImageData(0, 0, Math.min(320, img.naturalWidth), headerH).data
+      let n = 0
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] > 140 && d[i + 1] < 110 && d[i + 2] < 110) n += 1
+      }
+      return { w: img.naturalWidth, h: img.naturalHeight, red: n }
+    }, b64)
+    check('이미지 저장 PNG 머리말에 로고 포함', redPixels.red > 150, JSON.stringify(redPixels))
+  } else {
+    check('이미지 저장 PNG 머리말에 로고 포함', false, 'no download')
+  }
+
+  check('로고/공유: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
 const browser = await chromium.launch()
 try {
   await desktopTests(browser)
   await mobileTests(browser)
   await legacyTests(browser)
+  await brandAndShareTests(browser)
 } finally {
   await browser.close()
 }

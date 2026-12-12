@@ -56,6 +56,27 @@ npm run build    # 배포용 빌드 (dist/)
 
 동기화 Worker 를 바꿀 때는 `worker/` 폴더에서 wrangler 로 배포한다.
 
+## 브랜드 자산 (팀 로고 · 공유 썸네일)
+
+상단 왼쪽 아이콘과 URL 공유 썸네일은 SK Telecom T-Football Club 로고를 쓴다.
+받은 로고 사진은 흰 모서리가 없도록 원형으로 잘라 투명 PNG 로 만들어 두었다.
+
+| 파일 | 쓰는 곳 |
+| --- | --- |
+| `public/logo-tfc.png` | 원형 로고 512×512 투명 PNG (이미지 저장 머리말, 기준 원본) |
+| `public/logo-tfc-96.png` | 작전판 상단 왼쪽 아이콘 |
+| `public/favicon-32.png` · `public/favicon-16.png` | 브라우저 탭 파비콘 |
+| `public/apple-touch-icon.png` | iOS 홈 화면 아이콘 180×180 (링 색 배경) |
+| `public/og-image.png` | 카카오톡·문자·슬랙 공유 썸네일 1200×630 (로고 + 하프코트) |
+
+공유 썸네일은 `og/og-source.html`(1200×630 화면)을 브라우저로 캡처해 만든다.
+`index.html` 의 `og:image` · `twitter:image` 는 `https://t-board-sooty.vercel.app/og-image.png` 절대 URL 이다.
+
+```bash
+# 썸네일 다시 만들기 (playwright-core 필요, 결과: public/og-image.png)
+node og/render.mjs
+```
+
 ## 배포 전 리그레션 테스트 (필수)
 
 새로 바꾼 기능만 테스트하고 배포하지 않는다. **항상 모든 기능에 대해 리그레션 테스트를

@@ -559,7 +559,14 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">⚽</span>
+          <img
+            className="brand-mark"
+            src="/logo-tfc-96.png"
+            alt=""
+            width="34"
+            height="34"
+            draggable="false"
+          />
           <div className="brand-text">
             <h1>T-Board</h1>
             <span className="subtitle">T축구 작전판</span>

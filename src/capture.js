@@ -28,6 +28,21 @@ function stamp(now = new Date()) {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
 }
 
+// 저장 이미지 머리말에 쓰는 팀 로고 (한 번만 불러온다)
+const LOGO_SRC = '/logo-tfc.png'
+let logoPromise = null
+function loadLogo() {
+  if (!logoPromise) {
+    logoPromise = new Promise((resolve) => {
+      const img = new Image()
+      img.onload = () => resolve(img)
+      img.onerror = () => resolve(null)
+      img.src = LOGO_SRC
+    })
+  }
+  return logoPromise
+}
+
 // 현재 작전판을 PNG 이미지로 만들어 내려받는다.
 export async function saveBoardImage(pitchEl, players) {
   if (!pitchEl) throw new Error('작전판을 찾을 수 없습니다')
@@ -50,14 +65,30 @@ export async function saveBoardImage(pitchEl, players) {
   ctx.fillStyle = '#101820'
   ctx.fillRect(0, 0, W, H + headerH)
 
+  // 머리말 왼쪽에 팀 로고
+  const logo = await loadLogo()
+  const logoSize = Math.round(headerH * 0.64)
+  let textX = 18
+  if (logo) {
+    const logoX = 16
+    const logoY = Math.round((headerH - logoSize) / 2)
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(logoX + logoSize / 2, logoY + logoSize / 2, logoSize / 2, 0, Math.PI * 2)
+    ctx.clip()
+    ctx.drawImage(logo, logoX, logoY, logoSize, logoSize)
+    ctx.restore()
+    textX = logoX + logoSize + 10
+  }
+
   const titleSize = Math.round(Math.min(26, Math.max(16, W * 0.024)))
   ctx.fillStyle = '#eef3f8'
   ctx.font = `800 ${titleSize}px -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif`
-  ctx.fillText('T축구 작전판', 18, headerH / 2 - titleSize * 0.55)
+  ctx.fillText('T축구 작전판', textX, headerH / 2 - titleSize * 0.55)
 
   ctx.fillStyle = '#8ea0b5'
   ctx.font = `500 ${Math.round(titleSize * 0.55)}px -apple-system, "Apple SD Gothic Neo", sans-serif`
-  ctx.fillText(dateLabel(), 18, headerH / 2 + titleSize * 0.62)
+  ctx.fillText(dateLabel(), textX, headerH / 2 + titleSize * 0.62)
 
   const onPitch = players.filter((p) => p.pos)
   ctx.textAlign = 'right'
