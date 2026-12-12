@@ -1,127 +1,133 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  FIELD_TARGET,
+  GROUP,
+  POLL_INTERVAL_MS,
+  SYNC_API_URL,
+  clampPitchX,
+  countGroups,
+  createInitialPlayers,
+  loadPlayers,
+  normalizePlayers,
+  normalizeToHalfCourt,
+  savePlayers,
+  screenYToPosY,
+} from './board'
+import Bench from './Bench'
+import Pitch from './Pitch'
+import Token from './Token'
+import { saveBoardImage } from './capture'
 
-// 초기 명단 (참석 14명, 불참 10명, 용병 1~9) — 성 제외 이름 위주
-const INITIAL_ATTENDING = [
-  '효균', '민규', '정혁', '대두', '창현', '순용', '범혁',
-  '영현', '춘페이', '용석', '준희', '용현', '상민', '재성',
-]
-
-const INITIAL_ABSENT = [
-  '석현', '원철', '회화', '정우', '창훈',
-  '성윤', '승태', '우성', '성호', '성제',
-]
-
-const INITIAL_GUESTS = Array.from({ length: 9 }, (_, i) => `용병${i + 1}`)
-
-// 기존 저장 데이터(성 포함 이름)도 현재 명단 이름으로 자동 치환하기 위한 매핑
-const NAME_BY_ID = Object.fromEntries([
-  ...INITIAL_ATTENDING.map((name, i) => [`att-${i}`, name]),
-  ...INITIAL_GUESTS.map((name, i) => [`guest-${i}`, name]),
-  ...INITIAL_ABSENT.map((name, i) => [`abs-${i}`, name]),
-])
-
-function normalizePlayers(list) {
-  return list.map((p) => (NAME_BY_ID[p.id] ? { ...p, name: NAME_BY_ID[p.id] } : p))
+const SYNC_LABEL = {
+  connecting: '연결 중...',
+  synced: '실시간 동기화',
+  saving: '저장 중...',
+  error: '동기화 오류',
 }
 
-const STORAGE_KEY = 't-board-state-v1'
-const SYNC_API_URL = 'https://t-board-sync.hunsu-omok.workers.dev/state'
-const POLL_INTERVAL_MS = 2000
-
-function createInitialPlayers() {
-  return [
-    ...INITIAL_ATTENDING.map((name, i) => ({
-      id: `att-${i}`,
-      name,
-      group: 'attending', // 'attending' | 'absent' | 'guest'
-      pos: null, // { x: 0..100, y: 0..100 } (작전판 비율 좌표) 또는 null(벤치)
-    })),
-    ...INITIAL_GUESTS.map((name, i) => ({
-      id: `guest-${i}`,
-      name,
-      group: 'guest',
-      pos: null,
-    })),
-    ...INITIAL_ABSENT.map((name, i) => ({
-      id: `abs-${i}`,
-      name,
-      group: 'absent',
-      pos: null,
-    })),
-  ]
-}
-
-function loadPlayers() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return createInitialPlayers()
-    const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed) && parsed.length > 0) return normalizePlayers(parsed)
-  } catch {
-    // 저장 데이터 손상 시 초기값 사용
-  }
-  return createInitialPlayers()
-}
+const DOUBLE_TAP_MS = 380
 
 export default function App() {
   const [players, setPlayers] = useState(loadPlayers)
   const [toggleMode, setToggleMode] = useState(false)
-  const [dragging, setDragging] = useState(null) // { id, clientX, clientY, startX, startY, moved }
-  const [syncStatus, setSyncStatus] = useState('connecting') // 'connecting' | 'synced' | 'saving' | 'error'
+  const [drag, setDrag] = useState(null)
+  const [hoverZone, setHoverZone] = useState(null)
+  const [syncStatus, setSyncStatus] = useState('connecting')
+  const [undoDepth, setUndoDepth] = useState(0)
+  const [toast, setToast] = useState(null)
+  const [capturing, setCapturing] = useState(false)
+
   const pitchRef = useRef(null)
-  const draggingRef = useRef(null)
+  const zoneRefs = {
+    attending: useRef(null),
+    guest: useRef(null),
+    absent: useRef(null),
+  }
+  const dragRef = useRef(null)
+  const playersRef = useRef(players)
+  const undoRef = useRef([])
   const lastSyncedAtRef = useRef(0)
   const savingCountRef = useRef(0)
+  const toastTimerRef = useRef(0)
+  const lastTapRef = useRef(null)
+  const toggleModeRef = useRef(toggleMode)
+  const writeChainRef = useRef(Promise.resolve())
 
-  draggingRef.current = dragging
+  playersRef.current = players
+  toggleModeRef.current = toggleMode
+
+  const showToast = useCallback((message) => {
+    setToast(message)
+    window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 1800)
+  }, [])
 
   // 로컬 캐시 저장
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(players))
-    } catch {
-      // ignore
-    }
+    savePlayers(players)
   }, [players])
 
   // 서버(Cloudflare KV)에 상태 저장
-  const pushState = async (nextPlayers) => {
+  // 빠르게 여러 번 바뀌어도 마지막 상태가 최종으로 남도록 전송을 순서대로 처리한다.
+  const pushState = useCallback((nextPlayers) => {
     savingCountRef.current += 1
     setSyncStatus('saving')
-    try {
-      const res = await fetch(SYNC_API_URL, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ players: nextPlayers }),
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = await res.json()
-      if (typeof data.updatedAt === 'number') {
-        lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
+    writeChainRef.current = writeChainRef.current.then(async () => {
+      try {
+        const res = await fetch(SYNC_API_URL, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ players: nextPlayers }),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = await res.json()
+        if (typeof data.updatedAt === 'number') {
+          lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
+        }
+        setSyncStatus('synced')
+      } catch {
+        setSyncStatus('error')
+      } finally {
+        savingCountRef.current = Math.max(0, savingCountRef.current - 1)
       }
-      setSyncStatus('synced')
-    } catch {
-      setSyncStatus('error')
-    } finally {
-      savingCountRef.current = Math.max(0, savingCountRef.current - 1)
-    }
-  }
-
-  // 로컬 상태 변경과 동시에 서버 동기화 수행
-  const commitPlayers = (updater) => {
-    setPlayers((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater
-      void pushState(next)
-      return next
     })
-  }
+    return writeChainRef.current
+  }, [])
+
+  // 로컬 상태 변경 → 화면 + 서버 동시 반영 (React 상태 갱신 함수 밖에서 계산해 중복 전송 방지)
+  const commitPlayers = useCallback(
+    (updater, { undo = true } = {}) => {
+      const prev = playersRef.current
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      if (!Array.isArray(next) || next === prev) return
+      if (undo) {
+        undoRef.current.push(prev)
+        if (undoRef.current.length > 40) undoRef.current.shift()
+        setUndoDepth(undoRef.current.length)
+      }
+      playersRef.current = next
+      setPlayers(next)
+      void pushState(next)
+    },
+    [pushState],
+  )
+
+  const undo = useCallback(() => {
+    const prev = undoRef.current.pop()
+    setUndoDepth(undoRef.current.length)
+    if (!prev) return
+    playersRef.current = prev
+    setPlayers(prev)
+    void pushState(prev)
+    showToast('되돌렸습니다')
+  }, [pushState, showToast])
 
   // 최초 로드 및 2초 주기 서버 상태 폴링
   useEffect(() => {
     let active = true
 
     const pullState = async (force = false) => {
-      if (!force && (document.hidden || draggingRef.current || savingCountRef.current > 0)) {
+      if (!force && (document.hidden || dragRef.current || savingCountRef.current > 0)) {
         return
       }
       try {
@@ -136,7 +142,13 @@ export default function App() {
           data.updatedAt > lastSyncedAtRef.current
         ) {
           lastSyncedAtRef.current = data.updatedAt
-          setPlayers(normalizePlayers(data.players))
+          const normalized = normalizeToHalfCourt(normalizePlayers(data.players))
+          playersRef.current = normalized.players
+          setPlayers(normalized.players)
+          undoRef.current = []
+          setUndoDepth(0)
+          // 예전 풀코트 좌표를 정리했다면 서버 상태도 새 기준으로 맞춰 둔다
+          if (normalized.changed) void pushState(normalized.players)
         }
         if (savingCountRef.current === 0) {
           setSyncStatus('synced')
@@ -160,55 +172,113 @@ export default function App() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
+  }, [pushState])
+
+  // 현재 포인터 좌표가 어느 드롭 영역 위인지 판정
+  const zoneAt = useCallback((clientX, clientY) => {
+    const rect = pitchRef.current?.getBoundingClientRect()
+    if (
+      rect &&
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    ) {
+      return 'pitch'
+    }
+    for (const key of ['attending', 'guest', 'absent']) {
+      const el = zoneRefs[key].current
+      if (!el) continue
+      const r = el.getBoundingClientRect()
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return key
+      }
+    }
+    return null
   }, [])
 
   // 드래그 중 전역 포인터 이동/종료 처리
   useEffect(() => {
-    if (!dragging) return
+    if (!drag) return
 
     const onMove = (e) => {
-      const dx = e.clientX - dragging.startX
-      const dy = e.clientY - dragging.startY
-      const moved = dragging.moved || Math.hypot(dx, dy) > 4
-      setDragging((prev) => (prev ? { ...prev, clientX: e.clientX, clientY: e.clientY, moved } : null))
+      const current = dragRef.current
+      if (!current) return
+      const dx = e.clientX - current.startX
+      const dy = e.clientY - current.startY
+      const moved = current.moved || Math.hypot(dx, dy) > 6
+      const next = { ...current, clientX: e.clientX, clientY: e.clientY, moved }
+      dragRef.current = next
+      setDrag(next)
+      setHoverZone(moved ? zoneAt(e.clientX, e.clientY) : null)
     }
 
     const onUp = (e) => {
-      const current = dragging
-      setDragging(null)
+      const current = dragRef.current
+      dragRef.current = null
+      setDrag(null)
+      setHoverZone(null)
+      if (!current) return
 
-      // 참/불 전환 모드에서 클릭(드래그 아님) 시 참석 ↔ 불참 토글
-      if (toggleMode && !current.moved) {
-        commitPlayers((prev) =>
-          prev.map((p) => {
-            if (p.id !== current.id || p.group === 'guest') return p
-            return { ...p, group: p.group === 'attending' ? 'absent' : 'attending' }
-          }),
-        )
+      const player = playersRef.current.find((p) => p.id === current.id)
+      if (!player) return
+
+      // 참/불 전환 모드에서 탭 → 참석 ↔ 불참
+      if (toggleModeRef.current && !current.moved) {
+        toggleGroup(player)
         return
       }
 
       if (!current.moved) return
+      // 실제로 움직인 드래그 뒤에는 더블탭 판정을 초기화한다
+      lastTapRef.current = null
 
-      const pitch = pitchRef.current
-      if (!pitch) return
-      const rect = pitch.getBoundingClientRect()
-      const inside =
-        e.clientX >= rect.left &&
-        e.clientX <= rect.right &&
-        e.clientY >= rect.top &&
-        e.clientY <= rect.bottom
+      const zone = zoneAt(e.clientX, e.clientY)
 
-      if (inside) {
-        // 작전판 안쪽 여백을 고려해 4% ~ 96% 범위로 클램프
-        const rawX = ((e.clientX - rect.left) / rect.width) * 100
-        const rawY = ((e.clientY - rect.top) / rect.height) * 100
-        const x = Math.max(4, Math.min(96, rawX))
-        const y = Math.max(4, Math.min(96, rawY))
-        commitPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: { x, y } } : p)))
-      } else {
-        // 작전판 밖으로 놓으면 벤치로 복귀
+      if (zone === 'pitch') {
+        const rect = pitchRef.current.getBoundingClientRect()
+        const xPct = ((e.clientX - rect.left) / rect.width) * 100
+        const yPct = ((e.clientY - rect.top) / rect.height) * 100
+        const pos = { x: clampPitchX(xPct), y: screenYToPosY(yPct) }
+        const converted = player.group === GROUP.ABSENT
+        commitPlayers((prev) =>
+          prev.map((p) =>
+            p.id === current.id
+              ? { ...p, pos, group: p.group === GROUP.ABSENT ? GROUP.ATTENDING : p.group }
+              : p,
+          ),
+        )
+        if (converted) showToast(`${player.name} · 불참 → 참석`)
+        if (navigator.vibrate) navigator.vibrate(8)
+        return
+      }
+
+      // 불참 명단 위에 놓으면 불참 처리
+      if (zone === 'absent' && player.group !== GROUP.GUEST) {
+        commitPlayers((prev) =>
+          prev.map((p) =>
+            p.id === current.id ? { ...p, group: GROUP.ABSENT, pos: null } : p,
+          ),
+        )
+        showToast(`${player.name} · 불참 처리`)
+        return
+      }
+
+      // 참석 명단 위에 놓으면 참석 처리
+      if (zone === 'attending' && player.group === GROUP.ABSENT) {
+        commitPlayers((prev) =>
+          prev.map((p) =>
+            p.id === current.id ? { ...p, group: GROUP.ATTENDING, pos: null } : p,
+          ),
+        )
+        showToast(`${player.name} · 참석 처리`)
+        return
+      }
+
+      // 작전판 밖으로 끌어내면 벤치로 복귀
+      if (player.pos) {
         commitPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: null } : p)))
+        showToast(`${player.name} · 벤치로`)
       }
     }
 
@@ -220,215 +290,207 @@ export default function App() {
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }
-  }, [dragging, toggleMode])
+  })
 
-  const startDrag = (e, player) => {
-    e.preventDefault()
-    setDragging({
-      id: player.id,
-      clientX: e.clientX,
-      clientY: e.clientY,
-      startX: e.clientX,
-      startY: e.clientY,
-      moved: false,
-    })
+  // 키보드: Ctrl/⌘+Z 되돌리기
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        undo()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [undo])
+
+  const toggleGroup = (player) => {
+    if (player.group === GROUP.GUEST) {
+      showToast('용병은 참/불참 전환 대상이 아닙니다')
+      return
+    }
+    if (player.group === GROUP.ATTENDING) {
+      commitPlayers((prev) =>
+        prev.map((p) => (p.id === player.id ? { ...p, group: GROUP.ABSENT, pos: null } : p)),
+      )
+      showToast(`${player.name} · 불참`)
+    } else {
+      commitPlayers((prev) =>
+        prev.map((p) => (p.id === player.id ? { ...p, group: GROUP.ATTENDING } : p)),
+      )
+      showToast(`${player.name} · 참석`)
+    }
   }
 
-  const returnToBench = (id) => {
-    commitPlayers((prev) => prev.map((p) => (p.id === id ? { ...p, pos: null } : p)))
+  const startDrag = (e, player) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    e.preventDefault()
+
+    const now = performance.now()
+    const tap = lastTapRef.current
+    // 작전판 위의 말을 두 번 탭하면 벤치로 복귀 (모바일 더블탭 / 데스크톱 더블클릭)
+    if (player.pos && tap && tap.id === player.id && now - tap.t < DOUBLE_TAP_MS) {
+      lastTapRef.current = null
+      setDrag(null)
+      commitPlayers((prev) => prev.map((p) => (p.id === player.id ? { ...p, pos: null } : p)))
+      showToast(`${player.name} · 벤치로`)
+      return
+    }
+    lastTapRef.current = { id: player.id, t: now }
+
+    const next = {
+      id: player.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      moved: false,
+    }
+    dragRef.current = next
+    setDrag(next)
   }
 
   const clearPitch = () => {
-    commitPlayers((prev) => prev.map((p) => ({ ...p, pos: null })))
+    if (!playersRef.current.some((p) => p.pos)) {
+      showToast('작전판이 이미 비어 있습니다')
+      return
+    }
+    commitPlayers((prev) => prev.map((p) => (p.pos ? { ...p, pos: null } : p)))
+    showToast('작전판을 비웠습니다')
   }
 
   const resetAll = () => {
+    const ok = window.confirm('명단을 처음 상태로 되돌립니다. 계속할까요?')
+    if (!ok) return
     commitPlayers(createInitialPlayers())
     setToggleMode(false)
+    showToast('초기 명단으로 되돌렸습니다')
   }
 
-  const onPitch = players.filter((p) => p.pos !== null)
-  const benchAttending = players.filter((p) => p.pos === null && p.group === 'attending')
-  const benchGuests = players.filter((p) => p.pos === null && p.group === 'guest')
-  const benchAbsent = players.filter((p) => p.pos === null && p.group === 'absent')
-  const totalAttending = players.filter((p) => p.group === 'attending').length
-  const totalAbsent = players.filter((p) => p.group === 'absent').length
+  const capture = async () => {
+    if (capturing) return
+    setCapturing(true)
+    try {
+      await saveBoardImage(pitchRef.current, playersRef.current)
+      showToast('이미지로 저장했습니다')
+    } catch {
+      showToast('이미지 저장에 실패했습니다')
+    } finally {
+      setCapturing(false)
+    }
+  }
 
-  const draggedPlayer = dragging ? players.find((p) => p.id === dragging.id) : null
-  const pitchCountClass =
-    onPitch.length === 11 ? 'count-exact' : onPitch.length > 11 ? 'count-over' : 'count-normal'
+  const totals = useMemo(() => countGroups(players), [players])
+  const onPitchCount = totals.onPitch
+  const countClass =
+    onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
+
+  const draggedPlayer = drag ? players.find((p) => p.id === drag.id) : null
 
   return (
     <div className="app">
-      {/* 왼쪽: 선수 말 패널 */}
-      <aside className="sidebar">
-        <div className="sidebar-header">
-          <div className="brand">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">⚽</span>
+          <div className="brand-text">
             <h1>T-Board</h1>
-            <div className="brand-meta">
-              <span className="subtitle">T축구 작전판</span>
-              <span className={`sync-badge sync-${syncStatus}`}>
-                {syncStatus === 'synced'
-                  ? '실시간 동기화'
-                  : syncStatus === 'saving'
-                    ? '저장 중...'
-                    : syncStatus === 'error'
-                      ? '동기화 오류'
-                      : '연결 중...'}
-              </span>
-            </div>
-          </div>
-          <div className={`pitch-counter ${pitchCountClass}`} title="작전판에 올라간 선수 수">
-            <span className="counter-label">필드</span>
-            <strong className="counter-num">{onPitch.length}</strong>
-            <span className="counter-unit">명</span>
+            <span className="subtitle">T축구 작전판</span>
           </div>
         </div>
 
-        <div className="toolbar">
+        <div className="status-strip">
+          <span className={`field-counter ${countClass}`} title="작전판에 올라간 선수 수">
+            <span className="counter-label">필드</span>
+            <strong className="counter-num">{onPitchCount}</strong>
+            <span className="counter-unit">/ {FIELD_TARGET}명</span>
+          </span>
+          <span className={`sync-badge sync-${syncStatus}`} data-sync={syncStatus}>
+            {SYNC_LABEL[syncStatus]}
+          </span>
+        </div>
+
+        <div className="actions">
           <button
             type="button"
-            className={`tool-btn ${toggleMode ? 'active' : ''}`}
+            className={`action-btn toggle ${toggleMode ? 'active' : ''}`}
             onClick={() => setToggleMode((v) => !v)}
+            aria-pressed={toggleMode}
+            title="켜 두면 말을 탭할 때 참석 ↔ 불참이 바뀝니다"
           >
-            {toggleMode ? '참/불 전환 중 (클릭)' : '참/불 전환'}
+            <span className="icon" aria-hidden="true">⇄</span>
+            <span className="btn-label">{toggleMode ? '전환 중' : '참/불 전환'}</span>
+            <span className="btn-label-short">{toggleMode ? '해제' : '전환'}</span>
           </button>
-          <button type="button" className="tool-btn" onClick={clearPitch}>
-            필드 비우기
+          <button
+            type="button"
+            className="action-btn"
+            onClick={undo}
+            disabled={undoDepth === 0}
+            title="되돌리기 (Ctrl+Z)"
+          >
+            <span className="icon" aria-hidden="true">↶</span>
+            <span className="btn-label">되돌리기</span>
+            <span className="btn-label-short">되돌림</span>
           </button>
-          <button type="button" className="tool-btn subtle" onClick={resetAll}>
-            초기화
+          <button type="button" className="action-btn" onClick={clearPitch} title="작전판만 비우기">
+            <span className="icon" aria-hidden="true">⌫</span>
+            <span className="btn-label">필드 비우기</span>
+            <span className="btn-label-short">비우기</span>
+          </button>
+          <button
+            type="button"
+            className="action-btn"
+            onClick={capture}
+            disabled={capturing}
+            title="현재 작전판을 이미지로 저장"
+          >
+            <span className="icon" aria-hidden="true">⤓</span>
+            <span className="btn-label">이미지 저장</span>
+            <span className="btn-label-short">저장</span>
+          </button>
+          <button type="button" className="action-btn danger" onClick={resetAll} title="명단 초기화">
+            <span className="icon" aria-hidden="true">⟲</span>
+            <span className="btn-label">초기화</span>
+            <span className="btn-label-short">초기화</span>
           </button>
         </div>
+      </header>
 
-        <p className="hint">
-          {toggleMode
-            ? '선수 말을 클릭하면 참석 ↔ 불참이 바뀜.'
-            : '말을 끌어 작전판에 배치. 작전판 말 더블클릭 시 복귀.'}
-        </p>
-
-        {/* 참석 */}
-        <section className="group">
-          <div className="group-head">
-            <span className="dot dot-attending" />
-            <h2>참석</h2>
-            <span className="badge">
-              {benchAttending.length} / {totalAttending}
-            </span>
-          </div>
-          <div className="token-grid">
-            {benchAttending.map((p) => (
-              <div
-                key={p.id}
-                className={`token token-attending ${dragging?.id === p.id && dragging.moved ? 'ghost-origin' : ''}`}
-                onPointerDown={(e) => startDrag(e, p)}
-              >
-                {p.name}
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* 용병 */}
-        <section className="group">
-          <div className="group-head">
-            <span className="dot dot-guest" />
-            <h2>용병</h2>
-            <span className="badge">{benchGuests.length} / 9</span>
-          </div>
-          <div className="token-grid">
-            {benchGuests.map((p) => (
-              <div
-                key={p.id}
-                className={`token token-guest ${dragging?.id === p.id && dragging.moved ? 'ghost-origin' : ''}`}
-                onPointerDown={(e) => startDrag(e, p)}
-              >
-                {p.name}
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* 불참 */}
-        <section className="group">
-          <div className="group-head">
-            <span className="dot dot-absent" />
-            <h2>불참</h2>
-            <span className="badge">
-              {benchAbsent.length} / {totalAbsent}
-            </span>
-          </div>
-          <div className="token-grid">
-            {benchAbsent.map((p) => (
-              <div
-                key={p.id}
-                className={`token token-absent ${dragging?.id === p.id && dragging.moved ? 'ghost-origin' : ''}`}
-                onPointerDown={(e) => startDrag(e, p)}
-              >
-                {p.name}
-              </div>
-            ))}
-          </div>
-        </section>
-      </aside>
-
-      {/* 오른쪽: 세로 축구 작전판 */}
       <main className="pitch-area">
-        <div className="pitch-wrap">
-          <div className="pitch" ref={pitchRef}>
-            {/* 축구장 라인 (SVG) */}
-            <svg className="pitch-lines" viewBox="0 0 680 1050" preserveAspectRatio="none" aria-hidden="true">
-              {/* 외곽선 */}
-              <rect x="24" y="24" width="632" height="1002" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-              {/* 하프라인 & 센터 서클 */}
-              <line x1="24" y1="525" x2="656" y2="525" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-              <circle cx="340" cy="525" r="90" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-              <circle cx="340" cy="525" r="6" fill="rgba(255,255,255,0.9)" />
-
-              {/* 상단 페널티 박스 & 골 에어리어 */}
-              <rect x="140" y="24" width="400" height="160" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-              <rect x="245" y="24" width="190" height="58" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-              <circle cx="340" cy="130" r="5" fill="rgba(255,255,255,0.9)" />
-              <path d="M 262 184 A 90 90 0 0 0 418 184" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-
-              {/* 하단 페널티 박스 & 골 에어리어 */}
-              <rect x="140" y="866" width="400" height="160" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-              <rect x="245" y="968" width="190" height="58" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-              <circle cx="340" cy="920" r="5" fill="rgba(255,255,255,0.9)" />
-              <path d="M 262 866 A 90 90 0 0 1 418 866" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="4" />
-            </svg>
-
-            {/* 작전판 상단 인원 표시 배지 */}
-            <div className={`pitch-floating-count ${pitchCountClass}`}>
-              필드 <strong>{onPitch.length}</strong>명
-            </div>
-
-            {/* 작전판에 배치된 선수 말들 */}
-            {onPitch.map((p) => (
-              <div
-                key={p.id}
-                className={`token token-on-pitch token-${p.group} ${dragging?.id === p.id && dragging.moved ? 'ghost-origin' : ''}`}
-                style={{ left: `${p.pos.x}%`, top: `${p.pos.y}%` }}
-                onPointerDown={(e) => startDrag(e, p)}
-                onDoubleClick={() => returnToBench(p.id)}
-                title="끌어서 이동 / 더블클릭 시 벤치로 복귀"
-              >
-                {p.name}
-              </div>
-            ))}
-          </div>
-        </div>
+        <Pitch
+          pitchRef={pitchRef}
+          players={players}
+          dragPlayerId={drag?.id}
+          dragMoved={drag?.moved}
+          dragGroup={draggedPlayer?.group}
+          dropActive={Boolean(drag?.moved && hoverZone === 'pitch')}
+          onPointerDown={startDrag}
+        />
+        <p className="pitch-caption">
+          {toggleMode
+            ? '참/불 전환 모드 — 말을 탭하면 참석 ↔ 불참'
+            : '말을 끌어 배치 · 불참 선수도 그대로 끌어오면 참석 전환 · 작전판 말 두 번 탭하면 벤치 복귀'}
+        </p>
       </main>
 
-      {/* 드래그 중인 말 플로팅 표시 */}
-      {draggedPlayer && dragging.moved && (
-        <div
-          className={`token token-dragging token-${draggedPlayer.group}`}
-          style={{ left: dragging.clientX, top: dragging.clientY }}
-        >
-          {draggedPlayer.name}
-        </div>
+      <Bench
+        zones={zoneRefs}
+        players={players}
+        totals={totals}
+        dragging={drag}
+        hoverZone={hoverZone}
+        onPointerDown={startDrag}
+      />
+
+      {draggedPlayer && drag?.moved && (
+        <Token
+          player={draggedPlayer}
+          floating
+          style={{ left: drag.clientX, top: drag.clientY }}
+        />
       )}
+
+      {toast && <div className="toast">{toast}</div>}
     </div>
   )
 }
