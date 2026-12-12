@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { GROUP, sortByName } from './board'
+import { GROUP, compareBenchPlayers, sortBenchPlayers } from './board'
 import Token from './Token'
 
 function Group({
@@ -18,28 +18,41 @@ function Group({
   dragPlayer,
   landedId,
 }) {
+  // 훅은 JSX에서 참조하기 전에 선언해야 한다.
+  // (선언 전에 placeholderRef를 참조하면 드래그 중 렌더가 죽어 검은 화면이 된다)
+  const placeholderRef = useRef(null)
   const hover = hoverZone === zoneKey
   const accepts = canAccept ? canAccept() : true
-  const sorted = sortByName(players)
-  // 캐러셀 안에서 순서 변경은 없다. 항상 이름순(가나다) 정렬을 유지하고,
-  // 말을 다시 넣으면 그 이름순 자리로 자동 정렬된다. 자리 표시는 그 자동 위치를 알려줄 뿐이다.
+  const sorted = sortBenchPlayers(players)
+  // 캐러셀 안에서 순서 변경은 없다. 용병이 맨 앞(용병끼리 이름순), 그 뒤 일반 선수 이름순으로
+  // 항상 정렬을 유지하고, 말을 다시 넣으면 그 정렬 자리로 자동 정렬된다.
+  // 자리 표시는 그 자동 위치를 알려줄 뿐이다.
   const showPlaceholder = Boolean(hover && accepts && dragPlayer && dragging?.moved)
   const alreadyHere = showPlaceholder && !dragPlayer.pos && dragPlayer.group === zoneKey
   const placeholderAt = showPlaceholder && !alreadyHere
-    ? sorted.findIndex((p) => p.name.localeCompare(dragPlayer.name, 'ko-KR', { numeric: true }) > 0)
+    ? sorted.findIndex((p) => compareBenchPlayers(p, dragPlayer) > 0)
     : -1
   const insertIndex = placeholderAt === -1 ? sorted.length : placeholderAt
+  useEffect(() => {
+    if (!showPlaceholder) return
+    // 자리 표시가 보이도록 캐러셀만 가로로 스크롤한다.
+    // scrollIntoView는 페이지 전체를 세로로 밀어 드롭 영역 좌표를 바꿀 수 있어 쓰지 않는다.
+    const el = placeholderRef.current
+    const grid = el?.parentElement
+    if (!el || !grid || grid.scrollWidth <= grid.clientWidth + 4) return
+    const gridRect = grid.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    if (elRect.left < gridRect.left + 8) {
+      grid.scrollBy({ left: elRect.left - gridRect.left - 8, behavior: 'smooth' })
+    } else if (elRect.right > gridRect.right - 8) {
+      grid.scrollBy({ left: elRect.right - gridRect.right + 8, behavior: 'smooth' })
+    }
+  }, [showPlaceholder, insertIndex, alreadyHere])
   const placeholder = showPlaceholder ? (
     <div key="__drop-placeholder" ref={placeholderRef} className={`drop-placeholder ${alreadyHere ? 'is-here' : ''}`} aria-hidden="true">
       <span>{alreadyHere ? '여기 있음' : '이름순 자리'}</span>
     </div>
   ) : null
-  const placeholderRef = useRef(null)
-  useEffect(() => {
-    if (showPlaceholder) {
-      placeholderRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
-    }
-  }, [showPlaceholder, insertIndex, alreadyHere])
   const cells = []
   sorted.forEach((p, i) => {
     if (showPlaceholder && !alreadyHere && i === insertIndex) cells.push(placeholder)
