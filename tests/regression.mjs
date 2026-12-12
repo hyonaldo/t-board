@@ -517,12 +517,45 @@ async function brandAndShareTests(browser) {
   await context.close()
 }
 
+// 저장 실패 시 자동 재시도 (조용한 데이터 유실 방지)
+async function syncRetryTests(browser) {
+  console.log('\n== 동기화 재시도 ==')
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const page = await context.newPage()
+  const state = { puts: 0, ok: 0, errors: [] }
+  page.on('pageerror', (e) => state.errors.push(String(e)))
+  await page.route(SYNC_URL, async (route) => {
+    if (route.request().method() === 'PUT') {
+      state.puts += 1
+      // 처음 두 번은 실패 → 그 뒤 성공 (재시도가 실제로 도는지 확인)
+      if (state.puts <= 2) return route.fulfill({ status: 500, body: '{}' })
+      state.ok += 1
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, updatedAt: Date.now() }) })
+    }
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ players: seedPlayers(), updatedAt: 1000 }) })
+  })
+  await page.goto(BASE_URL, { waitUntil: 'networkidle' })
+  await page.waitForSelector('[data-zone="attending"] .token')
+
+  await dragTo(page, zoneToken('attending', 'a1'), await zoneCenter(page, 'absent'))
+  await sleep(600)
+  const errBadge = await page.locator('.sync-badge').count()
+  check('저장 실패 시 오류 배지', errBadge > 0, `badge=${errBadge}`)
+  await sleep(6000)
+  const badgeAfter = await page.locator('.sync-badge').count()
+  check('자동 재시도로 저장 성공 → 배지 사라짐', badgeAfter === 0 && state.ok > 0, `badge=${badgeAfter} puts=${state.puts} ok=${state.ok}`)
+  check('재시도 중에도 화면 조작 유지', await exists(page, zoneToken('absent', 'a1')))
+  check('재시도: 페이지 에러 없음', state.errors.length === 0, state.errors.join(' | '))
+  await context.close()
+}
+
 const browser = await chromium.launch()
 try {
   await desktopTests(browser)
   await mobileTests(browser)
   await legacyTests(browser)
   await brandAndShareTests(browser)
+  await syncRetryTests(browser)
 } finally {
   await browser.close()
 }
