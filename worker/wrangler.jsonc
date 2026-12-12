@@ -1,0 +1,11 @@
+{
+  "name": "t-board-sync",
+  "main": "src/index.js",
+  "compatibility_date": "2026-01-01",
+  "kv_namespaces": [
+    {
+      "binding": "T_BOARD_KV",
+      "id": "bd561e5f565b4089918904e794f8a575"
+    }
+  ]
+}

@@ -51,6 +51,37 @@ html, body, #root {
   color: #8ea0b5;
 }
 
+.brand-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.sync-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #9fb0c4;
+}
+
+.sync-badge.sync-synced {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+
+.sync-badge.sync-saving {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+.sync-badge.sync-error {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
 .pitch-counter {
   display: flex;
   align-items: baseline;

@@ -14,6 +14,8 @@ const INITIAL_ABSENT = [
 const INITIAL_GUESTS = Array.from({ length: 9 }, (_, i) => `용병${i + 1}`)
 
 const STORAGE_KEY = 't-board-state-v1'
+const SYNC_API_URL = 'https://t-board-sync.hunsu-omok.workers.dev/state'
+const POLL_INTERVAL_MS = 2000
 
 function createInitialPlayers() {
   return [
@@ -54,8 +56,15 @@ export default function App() {
   const [players, setPlayers] = useState(loadPlayers)
   const [toggleMode, setToggleMode] = useState(false)
   const [dragging, setDragging] = useState(null) // { id, clientX, clientY, startX, startY, moved }
+  const [syncStatus, setSyncStatus] = useState('connecting') // 'connecting' | 'synced' | 'saving' | 'error'
   const pitchRef = useRef(null)
+  const draggingRef = useRef(null)
+  const lastSyncedAtRef = useRef(0)
+  const savingCountRef = useRef(0)
 
+  draggingRef.current = dragging
+
+  // 로컬 캐시 저장
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(players))
@@ -63,6 +72,84 @@ export default function App() {
       // ignore
     }
   }, [players])
+
+  // 서버(Cloudflare KV)에 상태 저장
+  const pushState = async (nextPlayers) => {
+    savingCountRef.current += 1
+    setSyncStatus('saving')
+    try {
+      const res = await fetch(SYNC_API_URL, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ players: nextPlayers }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      if (typeof data.updatedAt === 'number') {
+        lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
+      }
+      setSyncStatus('synced')
+    } catch {
+      setSyncStatus('error')
+    } finally {
+      savingCountRef.current = Math.max(0, savingCountRef.current - 1)
+    }
+  }
+
+  // 로컬 상태 변경과 동시에 서버 동기화 수행
+  const commitPlayers = (updater) => {
+    setPlayers((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      void pushState(next)
+      return next
+    })
+  }
+
+  // 최초 로드 및 2초 주기 서버 상태 폴링
+  useEffect(() => {
+    let active = true
+
+    const pullState = async (force = false) => {
+      if (!force && (document.hidden || draggingRef.current || savingCountRef.current > 0)) {
+        return
+      }
+      try {
+        const res = await fetch(SYNC_API_URL, { cache: 'no-store' })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = await res.json()
+        if (!active) return
+        if (
+          Array.isArray(data.players) &&
+          data.players.length > 0 &&
+          typeof data.updatedAt === 'number' &&
+          data.updatedAt > lastSyncedAtRef.current
+        ) {
+          lastSyncedAtRef.current = data.updatedAt
+          setPlayers(data.players)
+        }
+        if (savingCountRef.current === 0) {
+          setSyncStatus('synced')
+        }
+      } catch {
+        if (active && savingCountRef.current === 0) {
+          setSyncStatus('error')
+        }
+      }
+    }
+
+    void pullState(true)
+    const timer = window.setInterval(() => void pullState(false), POLL_INTERVAL_MS)
+    const onVisible = () => {
+      if (!document.hidden) void pullState(true)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
 
   // 드래그 중 전역 포인터 이동/종료 처리
   useEffect(() => {
@@ -81,7 +168,7 @@ export default function App() {
 
       // 참/불 전환 모드에서 클릭(드래그 아님) 시 참석 ↔ 불참 토글
       if (toggleMode && !current.moved) {
-        setPlayers((prev) =>
+        commitPlayers((prev) =>
           prev.map((p) => {
             if (p.id !== current.id || p.group === 'guest') return p
             return { ...p, group: p.group === 'attending' ? 'absent' : 'attending' }
@@ -107,10 +194,10 @@ export default function App() {
         const rawY = ((e.clientY - rect.top) / rect.height) * 100
         const x = Math.max(4, Math.min(96, rawX))
         const y = Math.max(4, Math.min(96, rawY))
-        setPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: { x, y } } : p)))
+        commitPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: { x, y } } : p)))
       } else {
         // 작전판 밖으로 놓으면 벤치로 복귀
-        setPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: null } : p)))
+        commitPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: null } : p)))
       }
     }
 
@@ -137,15 +224,15 @@ export default function App() {
   }
 
   const returnToBench = (id) => {
-    setPlayers((prev) => prev.map((p) => (p.id === id ? { ...p, pos: null } : p)))
+    commitPlayers((prev) => prev.map((p) => (p.id === id ? { ...p, pos: null } : p)))
   }
 
   const clearPitch = () => {
-    setPlayers((prev) => prev.map((p) => ({ ...p, pos: null })))
+    commitPlayers((prev) => prev.map((p) => ({ ...p, pos: null })))
   }
 
   const resetAll = () => {
-    setPlayers(createInitialPlayers())
+    commitPlayers(createInitialPlayers())
     setToggleMode(false)
   }
 
@@ -167,7 +254,18 @@ export default function App() {
         <div className="sidebar-header">
           <div className="brand">
             <h1>T-Board</h1>
-            <span className="subtitle">T축구 작전판</span>
+            <div className="brand-meta">
+              <span className="subtitle">T축구 작전판</span>
+              <span className={`sync-badge sync-${syncStatus}`}>
+                {syncStatus === 'synced'
+                  ? '실시간 동기화'
+                  : syncStatus === 'saving'
+                    ? '저장 중...'
+                    : syncStatus === 'error'
+                      ? '동기화 오류'
+                      : '연결 중...'}
+              </span>
+            </div>
           </div>
           <div className={`pitch-counter ${pitchCountClass}`} title="작전판에 올라간 선수 수">
             <span className="counter-label">필드</span>
