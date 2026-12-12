@@ -53,3 +53,9 @@ npm run build    # 배포용 빌드 (dist/)
 ```
 
 동기화 Worker 를 바꿀 때는 `worker/` 폴더에서 wrangler 로 배포한다.
+
+## 배포
+
+- `master` 브랜치에 푸시하면 Vercel `t-board` 프로젝트가 자동으로 프로덕션 배포한다(https://t-board-sooty.vercel.app).
+- 다른 브랜치와 PR 은 미리보기(preview) 배포로 올라간다.
+- Vercel 프로젝트 설정 → Git 에서 저장소 `hyonaldo/t-board`, Production Branch `master` 로 연결되어 있다.
