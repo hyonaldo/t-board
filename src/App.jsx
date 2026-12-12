@@ -150,8 +150,9 @@ export default function App() {
           setPlayers(normalized.players)
           undoRef.current = []
           setUndoDepth(0)
-          // 예전 풀코트 좌표를 정리했다면 서버 상태도 새 기준으로 맞춰 둔다
-          if (normalized.changed) void pushState(normalized.players)
+          // 예전 풀코트 좌표나 예전 '용병' 그룹을 정리했다면 서버 상태도 새 기준으로 맞춰 둔다
+          const reshaped = JSON.stringify(normalized.players) !== JSON.stringify(data.players)
+          if (normalized.changed || reshaped) void pushState(normalized.players)
         }
         if (savingCountRef.current === 0) {
           setSyncStatus('synced')
