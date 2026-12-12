@@ -1,17 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
 
-// 초기 명단 (참석 14명, 불참 10명, 용병 1~9)
+// 초기 명단 (참석 14명, 불참 10명, 용병 1~9) — 성 제외 이름 위주
 const INITIAL_ATTENDING = [
-  '박효균', '정민규', '이정혁', '방대두', '남창현', '강순용', '구범혁',
-  '서영현', '마춘페이', '장용석', '이준희', '권용현', '김상민', '황재성',
+  '효균', '민규', '정혁', '대두', '창현', '순용', '범혁',
+  '영현', '춘페이', '용석', '준희', '용현', '상민', '재성',
 ]
 
 const INITIAL_ABSENT = [
-  '윤석현', '이원철', '정회화', '홍정우', '오창훈',
-  '조성윤', '남승태', '김우성', '허성호', '하성제',
+  '석현', '원철', '회화', '정우', '창훈',
+  '성윤', '승태', '우성', '성호', '성제',
 ]
 
 const INITIAL_GUESTS = Array.from({ length: 9 }, (_, i) => `용병${i + 1}`)
+
+// 기존 저장 데이터(성 포함 이름)도 현재 명단 이름으로 자동 치환하기 위한 매핑
+const NAME_BY_ID = Object.fromEntries([
+  ...INITIAL_ATTENDING.map((name, i) => [`att-${i}`, name]),
+  ...INITIAL_GUESTS.map((name, i) => [`guest-${i}`, name]),
+  ...INITIAL_ABSENT.map((name, i) => [`abs-${i}`, name]),
+])
+
+function normalizePlayers(list) {
+  return list.map((p) => (NAME_BY_ID[p.id] ? { ...p, name: NAME_BY_ID[p.id] } : p))
+}
 
 const STORAGE_KEY = 't-board-state-v1'
 const SYNC_API_URL = 'https://t-board-sync.hunsu-omok.workers.dev/state'
@@ -45,7 +56,7 @@ function loadPlayers() {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return createInitialPlayers()
     const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed
+    if (Array.isArray(parsed) && parsed.length > 0) return normalizePlayers(parsed)
   } catch {
     // 저장 데이터 손상 시 초기값 사용
   }
@@ -125,7 +136,7 @@ export default function App() {
           data.updatedAt > lastSyncedAtRef.current
         ) {
           lastSyncedAtRef.current = data.updatedAt
-          setPlayers(data.players)
+          setPlayers(normalizePlayers(data.players))
         }
         if (savingCountRef.current === 0) {
           setSyncStatus('synced')
