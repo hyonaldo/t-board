@@ -1,0 +1,150 @@
+// 명단 업로드(밴드 참/불 반영) 테스트 — tests/regression.mjs 에서 불러 쓴다.
+
+export const VOTE_TEXT = `참 3 >
+박가선수, 나선수, 불참나
+불 2 >
+필드맨, 김새회
+미참여 인원 12 >
+아무개, 김아무개`
+
+export function realisticRoster() {
+  const attending = ['효균', '민규', '정혁', '대두', '창현', '순용', '범혁', '영현', '춘페이', '용석', '준희', '용현', '상민', '재성']
+  const absent = ['석현', '원철', '회화', '정우', '창훈', '성윤', '승태', '우성', '성호', '성제']
+  return [
+    ...attending.map((name, i) => ({ id: `att-${i}`, name, group: 'attending', guest: false, pos: null })),
+    ...Array.from({ length: 9 }, (_, i) => ({ id: `guest-${i}`, name: `용병${i + 1}`, group: 'attending', guest: true, pos: null })),
+    ...absent.map((name, i) => ({ id: `abs-${i}`, name, group: 'absent', guest: false, pos: null })),
+  ]
+}
+
+export async function rosterImportTests(browser, ctx) {
+  const { check, makePage, exists, zoneToken, pitchToken, toastText, sleep, SAMPLE_IMAGE } = ctx
+  console.log('\n== 명단 업로드 (밴드 참/불 반영) ==')
+
+  // ---- 데스크톱: 버튼 노출 + 붙여넣기 반영 ----
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: ctx.seedPlayers(),
+  })
+
+  const openBtn = page.locator('[data-testid="import-open"]')
+  check('상단 바에 명단 업로드 버튼 노출(⋯ 메뉴 아님)', await openBtn.isVisible())
+  const btnText = (await openBtn.innerText()).replace(/\s+/g, ' ').trim()
+  check('상단 버튼 이름 "명단 업로드"', btnText.includes('명단 업로드'), btnText)
+  check('말 추가 버튼도 그대로 노출', await page.getByRole('button', { name: /말 추가|추가/ }).first().isVisible())
+  await page.getByRole('button', { name: '더보기' }).click()
+  const menuNames = await page.$$eval('.menu [role="menuitem"]', (els) => els.map((e) => e.textContent.trim()))
+  check('⋯ 메뉴에 명단 업로드 항목 없음', !menuNames.some((n) => n.includes('명단 업로드')), menuNames.join(' | '))
+  await page.keyboard.press('Escape')
+  await sleep(150)
+
+  await openBtn.click()
+  check('업로드 창 열림', await exists(page, '.import-modal'))
+  check('이미지 선택 버튼 있음', await page.getByRole('button', { name: /캡처 이미지 선택/ }).isVisible())
+  const fileInput = page.locator('[data-testid="import-file"]')
+  check('이미지 파일 입력 연결', (await fileInput.count()) === 1)
+
+  // 참·불 구분이 없는 글 → 반영하지 않고 안내
+  await page.locator('[data-testid="import-text"]').fill('그냥 이름만 있는 글')
+  await page.getByRole('button', { name: '붙여넣은 글 반영' }).click()
+  await sleep(200)
+  check('참·불 없는 글은 반영 거부 + 안내', (await exists(page, '.import-error')) && (await exists(page, '.import-modal')))
+
+  // 정상 글 → 즉시 반영
+  await page.locator('[data-testid="import-text"]').fill(VOTE_TEXT)
+  await page.getByRole('button', { name: '붙여넣은 글 반영' }).click()
+  await sleep(600)
+  check('붙여넣기 반영 후 창이 닫힘', !(await exists(page, '.import-modal')))
+  const toast = await toastText(page)
+  check('반영 요약 토스트 (참석 3 · 불참 2)', toast.includes('참석 3') && toast.includes('불참 2'), toast)
+  check('불참이었던 불참나 → 참석 명단', await exists(page, zoneToken('attending', 'abs2')))
+  check('참석이었던 필드맨 → 불참 명단(필드에서 내려옴)', (await exists(page, zoneToken('absent', 'pitch1'))) && !(await exists(page, pitchToken('pitch1'))))
+  check('용병 말은 그대로 유지', await exists(page, zoneToken('attending', 'g1')) && await exists(page, zoneToken('attending', 'g2')))
+  const newMember = await page.$$eval('[data-zone="absent"] .token', (els) => els.map((e) => e.textContent.trim()))
+  check('명단에 없던 새 회원은 새 말로 추가(불참, 성 빼고)', newMember.includes('새회'), newMember.join(','))
+  const allNames = await page.$$eval('.bench .token', (els) => els.map((e) => e.textContent.trim()))
+  check('미참여 인원은 명단에 넣지 않음', !allNames.includes('아무개') && !allNames.includes('김아무개'), allNames.join(','))
+  const putAfterImport = JSON.parse(JSON.stringify(state.puts.at(-1) || {}))
+  check('반영 결과 서버 저장(PUT)도 발생', Array.isArray(putAfterImport.players) && putAfterImport.players.length > 0)
+
+  // 되돌리기 한 번으로 원복
+  await page.getByRole('button', { name: '되돌리기' }).click()
+  await sleep(400)
+  check('되돌리기로 명단 업로드 이전으로 복원', (await exists(page, zoneToken('absent', 'abs2')))
+    && (await exists(page, pitchToken('pitch1')))
+    && !(await exists(page, zoneToken('absent', 'pitch1'))))
+  check('붙여넣기: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+
+  // ---- 데스크톱: 실제 캡처 이미지 OCR ----
+  console.log('\n-- 실제 밴드 캡처 OCR --')
+  const ocrPage = await makePage(browser, { viewport: { width: 1280, height: 900 }, seed: realisticRoster() })
+  const started = Date.now()
+  await ocrPage.page.locator('[data-testid="import-open"]').click()
+  await ocrPage.page.locator('[data-testid="import-file"]').setInputFiles(SAMPLE_IMAGE)
+  await ocrPage.page.waitForSelector('.import-progress', { timeout: 15000 }).catch(() => {})
+  const progressSeen = await exists(ocrPage.page, '.import-progress')
+  check('OCR 진행 표시', progressSeen)
+  await ocrPage.page.waitForFunction('!document.querySelector(".import-modal")', null, { timeout: 180000 }).catch(() => {})
+  const ocrSeconds = ((Date.now() - started) / 1000).toFixed(1)
+  const ocrToast = await toastText(ocrPage.page)
+  check(`실제 캡처 OCR → 참석 11 · 불참 12 반영 (${ocrSeconds}s)`, ocrToast.includes('참석 11') && ocrToast.includes('불참 12'), ocrToast)
+  check('OCR: 창현(참석) → 불참', await exists(ocrPage.page, zoneToken('absent', 'att-4')))
+  check('OCR: 정우(불참) → 참석', await exists(ocrPage.page, zoneToken('attending', 'abs-3')))
+  check('OCR: 창훈(불참) → 참석', await exists(ocrPage.page, zoneToken('attending', 'abs-4')))
+  check('OCR: 성제(불참) → 참석', await exists(ocrPage.page, zoneToken('attending', 'abs-9')))
+  check('OCR: 효균(참석) 유지', await exists(ocrPage.page, zoneToken('attending', 'att-0')))
+  const ocrGuests = await ocrPage.page.$$eval('.bench .token[data-guest="true"]', (els) => els.length)
+  check('OCR: 용병 9명 그대로', ocrGuests === 9, `guests=${ocrGuests}`)
+  const ocrNames = await ocrPage.page.$$eval('.bench .token', (els) => els.map((e) => e.textContent.trim()))
+  check('OCR: 새 회원(준석·영훈·병주) 자동 추가', ['준석', '영훈', '병주'].every((n) => ocrNames.includes(n)), ocrNames.join(','))
+  check('OCR: 미참여 인원 미반영', !ocrNames.includes('강성구') && !ocrNames.includes('김학복'))
+  check('OCR: 페이지 에러 없음', ocrPage.state.pageErrors.length === 0, ocrPage.state.pageErrors.join(' | '))
+  await ocrPage.page.getByRole('button', { name: '되돌리기' }).click()
+  await sleep(400)
+  check('OCR 반영도 되돌리기로 원복', (await exists(ocrPage.page, zoneToken('attending', 'att-4')))
+    && (await exists(ocrPage.page, zoneToken('absent', 'abs-3'))))
+  await ocrPage.context.close()
+
+  // ---- 모바일: 상단 바에 두 버튼이 함께 보이고, 시트에서 반영 ----
+  console.log('\n-- 모바일 --')
+  for (const width of [390, 360]) {
+    const mobile = await makePage(browser, {
+      viewport: { width, height: 844 },
+      seed: ctx.seedPlayers(16),
+      hasTouch: true,
+    })
+    const importBtn = mobile.page.locator('[data-testid="import-open"]')
+    const addBtn = mobile.page.locator('.action-btn.add')
+    const bothVisible = (await importBtn.isVisible()) && (await addBtn.isVisible())
+    const label = (await importBtn.innerText()).replace(/\s+/g, ' ').trim()
+    const noOverflow = await mobile.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+    const inBar = await mobile.page.evaluate(() => {
+      const bar = document.querySelector('.topbar').getBoundingClientRect()
+      return [...document.querySelectorAll('.actions .action-btn')].every((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left >= bar.left - 1 && r.right <= bar.right + 1 && r.bottom <= bar.bottom + 1
+      })
+    })
+    check(`모바일 ${width}px: 명단·말 추가 버튼이 한 줄에 함께 보임`, bothVisible && inBar, `label=${label} inBar=${inBar}`)
+    check(`모바일 ${width}px: 짧은 라벨 + 가로 오버플로 없음`, noOverflow && /명단/.test(label) && !label.includes('업로드'), `${label} overflow=${!noOverflow}`)
+
+    await importBtn.click()
+    await sleep(200)
+    const sheet = await mobile.page.evaluate(() => {
+      const el = document.querySelector('.import-modal')
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { bottom: r.bottom, top: r.top, width: r.width, vw: window.innerWidth, vh: window.innerHeight }
+    })
+    check(`모바일 ${width}px: 업로드 시트가 화면 아래에 붙음`, Boolean(sheet && sheet.bottom >= sheet.vh - 2 && sheet.width >= sheet.vw - 2), JSON.stringify(sheet))
+    await mobile.page.locator('[data-testid="import-text"]').fill(VOTE_TEXT)
+    await mobile.page.getByRole('button', { name: '붙여넣은 글 반영' }).click()
+    await sleep(600)
+    check(`모바일 ${width}px: 붙여넣기 반영`, await exists(mobile.page, zoneToken('absent', 'pitch1')))
+    const mToast = await toastText(mobile.page)
+    check(`모바일 ${width}px: 반영 토스트`, mToast.includes('참석 3') && mToast.includes('불참 2'), mToast)
+    check(`모바일 ${width}px: 페이지 에러 없음`, mobile.state.pageErrors.length === 0, mobile.state.pageErrors.join(' | '))
+    await mobile.context.close()
+  }
+}

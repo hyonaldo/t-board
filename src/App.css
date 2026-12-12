@@ -225,6 +225,21 @@ body,
   background: rgba(47, 111, 240, 0.34);
 }
 
+/* 명단 업로드 — 매 경기 쓰는 핵심 기능이라 ⋯ 메뉴가 아니라 밖에 둔다 */
+.action-btn.import {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(74, 222, 128, 0.55);
+  color: #d7fbe5;
+}
+
+.action-btn.import:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.3);
+}
+
+.action-btn.import .icon {
+  font-size: 12px;
+}
+
 .action-btn.danger:hover:not(:disabled) {
   background: rgba(239, 68, 68, 0.18);
   border-color: rgba(239, 68, 68, 0.5);
@@ -697,6 +712,154 @@ body,
 
 .modal-note strong {
   color: #9dc0ff;
+}
+
+/* ---------------- 명단 업로드 창 ---------------- */
+.import-modal {
+  gap: 9px;
+}
+
+.import-lead {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #a8b9cc;
+}
+
+.import-file-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 14px 12px;
+  border-radius: 13px;
+  border: 1px dashed rgba(74, 222, 128, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+  color: #d7fbe5;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.import-file-btn:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.2);
+}
+
+.import-file-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.import-file-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.import-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  clip: rect(0 0 0 0);
+}
+
+.import-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.import-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.import-progress-track span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e, #4ade80);
+  transition: width 0.25s ease;
+}
+
+.import-progress-label {
+  font-size: 11px;
+  color: #9fb0c4;
+  word-break: break-all;
+}
+
+.import-error {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.import-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #7f92a8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.import-divider::before,
+.import-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.import-text-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.import-textarea {
+  width: 100%;
+  min-height: 104px;
+  max-height: 26dvh;
+  resize: vertical;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #eef3f8;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.import-textarea:focus {
+  outline: none;
+  border-color: rgba(74, 222, 128, 0.8);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.import-textarea::placeholder {
+  color: #6b7d92;
+}
+
+.import-apply {
+  width: 100%;
+}
+
+.import-apply:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .roster-head {
@@ -1269,4 +1432,11 @@ body,
   .brand-text h1 { font-size: 14px; white-space: nowrap; }
   .sync-badge { display: none; }
   .sync-badge.sync-error { display: inline-block; }
+  /* 명단 업로드 · 말 추가가 좌은 화면에서도 한 번에 보이도록 글자만 남긴다 */
+  .action-btn.import .icon,
+  .action-btn.add .icon { display: none; }
+  .actions { gap: 4px; }
+  .action-btn { padding: 7px 8px; }
+  .action-btn.import,
+  .action-btn.add { padding: 7px 9px; font-weight: 700; }
 }
