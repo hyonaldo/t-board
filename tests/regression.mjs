@@ -1,20 +1,60 @@
 // T-Board 전체 리그레션 테스트
 //
 // 배포 전에는 새로 바꾼 기능만이 아니라 이 스크립트의 모든 항목을 통과해야 한다.
-// (사용자 지시 2026-12-12: "항상 모든 기능에 대해서 리그레션 테스트 완료 한 뒤 배포")
+// (사용자 지시 2026-12-12: "항상 모든 기능에 대해 리그레션 테스트 완료 한 뒤 배포")
 //
 // 실행:
 //   npm run build
-//   npx vite preview --port 4173 &
-//   npm i --no-save playwright-core && npx playwright install chromium
-//   BASE_URL=http://127.0.0.1:4173 node tests/regression.mjs
+//   node tests/regression.mjs                                  # dist 를 내부 서버로 서빙 (기본)
+//   BASE_URL=http://127.0.0.1:4173 node tests/regression.mjs    # 외부 서버 사용
 //
-// 동기화 API는 가로채서 가짜 상태로 대체한다. 운영 데이터는 건드리지 않는다.
+// 동기화 API는 가로채서 가짜 상태로 대체한다. 운영 데이터는 건드리지 않는다(PUT 차단).
 
 import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
+import { rosterImportTests } from './import-tests.mjs'
 
-const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:4173'
+const DIST_DIR = fileURLToPath(new URL('../dist/', import.meta.url))
+const SAMPLE_IMAGE = fileURLToPath(new URL('./fixtures/band-vote-sample.jpg', import.meta.url))
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.gz': 'application/gzip',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+}
+
+// BASE_URL 이 없으면 dist 를 내부 서버로 서빙한다 (한 줄로 테스트 가능)
+async function resolveBaseUrl() {
+  if (process.env.BASE_URL) return process.env.BASE_URL
+  if (!fs.existsSync(DIST_DIR)) {
+    throw new Error('dist 가 없습니다. 먼저 `npm run build` 를 실행하세요.')
+  }
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    let file = path.join(DIST_DIR, decodeURIComponent(url.pathname))
+    if (url.pathname === '/' || url.pathname.endsWith('/')) file = path.join(DIST_DIR, 'index.html')
+    if (!file.startsWith(DIST_DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      res.statusCode = 404
+      res.end('not found')
+      return
+    }
+    res.setHeader('content-type', MIME[path.extname(file)] || 'application/octet-stream')
+    fs.createReadStream(file).pipe(res)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  process.on('exit', () => server.close())
+  return `http://127.0.0.1:${server.address().port}`
+}
+
+const BASE_URL = await resolveBaseUrl()
 const SYNC_URL = 'https://t-board-sync.hunsu-omok.workers.dev/state'
 
 let passed = 0
@@ -549,13 +589,28 @@ async function syncRetryTests(browser) {
   await context.close()
 }
 
+// ONLY=import 처럼 한 묶음만 돌려 디버깅할 수 있다 (배포 전에는 비워두고 전부 실행)
+const ONLY = process.env.ONLY || ''
+const run = (name) => !ONLY || ONLY === name
+
 const browser = await chromium.launch()
 try {
-  await desktopTests(browser)
-  await mobileTests(browser)
-  await legacyTests(browser)
-  await brandAndShareTests(browser)
-  await syncRetryTests(browser)
+  if (run('desktop')) await desktopTests(browser)
+  if (run('mobile')) await mobileTests(browser)
+  if (run('legacy')) await legacyTests(browser)
+  if (run('brand')) await brandAndShareTests(browser)
+  if (run('sync')) await syncRetryTests(browser)
+  if (run('import')) await rosterImportTests(browser, {
+    check,
+    makePage,
+    exists,
+    zoneToken,
+    pitchToken,
+    toastText,
+    sleep,
+    seedPlayers,
+    SAMPLE_IMAGE,
+  })
 } finally {
   await browser.close()
 }

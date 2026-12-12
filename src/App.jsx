@@ -17,8 +17,10 @@ import {
 import Bench from './Bench'
 import Pitch from './Pitch'
 import RosterDialog from './RosterDialog'
+import RosterImportDialog from './RosterImportDialog'
 import Token from './Token'
 import { saveBoardImage } from './capture'
+import { buildImportPlan } from './rosterImport'
 
 const SYNC_LABEL = {
   connecting: '연결 중...',
@@ -42,6 +44,7 @@ export default function App() {
   const [toast, setToast] = useState(null)
   const [capturing, setCapturing] = useState(false)
   const [rosterOpen, setRosterOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [landedId, setLandedId] = useState(null)
 
@@ -67,10 +70,10 @@ export default function App() {
 
   playersRef.current = players
 
-  const showToast = useCallback((message) => {
+  const showToast = useCallback((message, ms = 1800) => {
     setToast(message)
     window.clearTimeout(toastTimerRef.current)
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 1800)
+    toastTimerRef.current = window.setTimeout(() => setToast(null), ms)
   }, [])
 
   // 드롭 성공을 눈으로 확인할 수 있게 착지한 말을 잠깐 튀게 한다
@@ -189,6 +192,26 @@ export default function App() {
     void pushState(prev)
     showToast('되돌렸습니다')
   }, [pushState, showToast])
+
+  // 밴드 투표(캡처 OCR / 붙여넣기) 결과를 곷바로 명단에 적용한다.
+  // 미리보기 없이 반영하고, 잘못되면 기존 되돌리기(Undo)로 원복한다.
+  const applyRosterImport = useCallback(
+    (parsed, source = '캡처') => {
+      const { next, stats } = buildImportPlan(playersRef.current, parsed)
+      const changed = stats.attending + stats.absent + stats.added
+      const prefix = source === '붙여넣기' ? '📋 ' : '📷 '
+      const counts = `참석 ${parsed.attending.length} · 불참 ${parsed.absent.length}`
+      if (!changed) {
+        showToast(`${prefix}명단이 이미 최신입니다 · ${counts}`, 2200)
+        return true
+      }
+      commitPlayers(next)
+      const added = stats.added ? ` · 새 회원 ${stats.added}` : ''
+      showToast(`${prefix}${counts} 반영${added}`, 2600)
+      return true
+    },
+    [commitPlayers, showToast],
+  )
 
   // 최초 로드 및 2초 주기 서버 상태 폴링
   useEffect(() => {
@@ -625,12 +648,24 @@ export default function App() {
         <div className="actions">
           <button
             type="button"
+            className="action-btn import"
+            onClick={() => setImportOpen(true)}
+            title="밴드 투표 캡처로 참석·불참 명단 반영"
+            data-testid="import-open"
+          >
+            <span className="icon" aria-hidden="true">📷</span>
+            <span className="btn-label">명단 업로드</span>
+            <span className="btn-label-short">명단</span>
+          </button>
+          <button
+            type="button"
             className="action-btn add"
             onClick={() => setRosterOpen(true)}
             title="선수 말 추가·이름 변경·삭제"
           >
             <span className="icon" aria-hidden="true">＋</span>
-            <span>말 추가</span>
+            <span className="btn-label">말 추가</span>
+            <span className="btn-label-short">추가</span>
           </button>
           <button
             type="button"
@@ -722,6 +757,10 @@ export default function App() {
           onDelete={deletePlayer}
           onClose={() => setRosterOpen(false)}
         />
+      )}
+
+      {importOpen && (
+        <RosterImportDialog onApply={applyRosterImport} onClose={() => setImportOpen(false)} />
       )}
 
       {toast && <div className="toast">{toast}</div>}

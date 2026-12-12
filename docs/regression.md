@@ -12,10 +12,11 @@
 
 ```bash
 npm install
-npm run build
-npx vite preview --port 4173 &
 npm i --no-save playwright-core && npx playwright install chromium
-BASE_URL=http://127.0.0.1:4173 node tests/regression.mjs
+npm run build
+node tests/regression.mjs        # dist 를 스스로 서빙 (기본)
+ONLY=import node tests/regression.mjs   # 한 묶음만 빠르게 확인
+node tests/parse.test.mjs        # 밴드 투표 파서·매칭 단위 테스트
 ```
 
 전부 PASS 여야 배포할 수 있다. 실패가 하나라도 있으면 고치고 처음부터 다시 돌린다.
@@ -39,9 +40,17 @@ BASE_URL=http://127.0.0.1:4173 node tests/regression.mjs
 - [ ] 모바일: 가로 오버플로 없음, 캐러셀 천천히 가로 드래그 1:1 스크롤, 빠른 플릭,
       세로 드래그 빼내기, 영역 간 이동, `touch-action: pan-x`
 - [ ] 페이지 에러(렌더 크래시) 없음 — 데스크톱/모바일/예전 데이터 모두
+- [ ] **명단 업로드**: 상단 바 버튼 노출(⋯ 메뉴 아님), 창 열림, 참·불 없는 글 거부,
+      붙여넣기 반영(참석/불참 이동, 필드에서 내려옴, 용병 유지, 새 회원 추가, 미참여 미반영),
+      되돌리기로 원복
+- [ ] **실제 밴드 캡처 OCR**: `tests/fixtures/band-vote-sample.jpg` 로 참석 11·불참 12 반영,
+      진행 표시, 새 회원 3명 추가, 미참여 미반영, 되돌리기 원복
+- [ ] **모바일 390/360px**: `명단`·`추가` 버튼이 한 줄에 함께 보이고 가로 오버플로 없음,
+      업로드 창이 아래 시트로 열리고 붙여넣기 반영
 
 ## 수동 확인이 필요한 것
 
+- 실제 휴대폰 사진 앨범에서 캡처를 고르는 동작(iOS 파일 선택 시트)
 - 실제 휴대폰 터치 제스처 감각 (네이티브 가로 스크롤 + 세로 빼내기)
 - 햅틱 진동, 토스트/착지 애니메이션 체감
 - 운영 배포 후 https://t-board-sooty.vercel.app 기본 렌더
