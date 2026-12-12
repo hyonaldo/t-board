@@ -6,6 +6,8 @@ export default function Token({
   onPointerDown,
   ghost = false,
   floating = false,
+  landed = false,
+  source = 'bench',
   style,
   className = '',
 }) {
@@ -18,12 +20,12 @@ export default function Token({
 
   return (
     <div
-      className={`token ${groupClass} ${ghost ? 'ghost-origin' : ''} ${floating ? 'token-dragging' : ''} ${className}`}
+      className={`token ${groupClass} ${ghost ? 'ghost-origin' : ''} ${floating ? 'token-dragging' : ''} ${landed ? 'just-landed' : ''} ${className}`}
       style={style}
       data-player-id={player.id}
       data-group={player.group}
       data-guest={isGuestPlayer(player) ? 'true' : 'false'}
-      onPointerDown={onPointerDown ? (e) => onPointerDown(e, player) : undefined}
+      onPointerDown={onPointerDown ? (e) => onPointerDown(e, player, source) : undefined}
     >
       <span className="token-name">{player.name}</span>
     </div>
