@@ -60,6 +60,10 @@ export default function App() {
   const menuRef = useRef(null)
   const lastTapRef = useRef(null)
   const writeChainRef = useRef(Promise.resolve())
+  const retryTimerRef = useRef(0)
+  const retryCountRef = useRef(0)
+  const pushStateRef = useRef(null)
+  const unsavedRef = useRef(false)
 
   playersRef.current = players
 
@@ -99,32 +103,64 @@ export default function App() {
     savePlayers(players)
   }, [players])
 
+  // 저장 실패 후 재시도 (최신 상태 기준, 최대 5회)
+  const scheduleRetry = useCallback(() => {
+    if (retryCountRef.current >= 5) return
+    window.clearTimeout(retryTimerRef.current)
+    retryTimerRef.current = window.setTimeout(() => {
+      if (!unsavedRef.current) return
+      retryCountRef.current += 1
+      void pushStateRef.current?.(playersRef.current)
+    }, 2500)
+  }, [])
+
+  // 네트워크가 돌아오면 바로 다시 저장한다
+  useEffect(() => {
+    const onOnline = () => {
+      if (!unsavedRef.current) return
+      retryCountRef.current = 0
+      void pushStateRef.current?.(playersRef.current)
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [])
+
   // 서버(Cloudflare KV)에 상태 저장
   // 빠르게 여러 번 바뀌어도 마지막 상태가 최종으로 남도록 전송을 순서대로 처리한다.
-  const pushState = useCallback((nextPlayers) => {
-    savingCountRef.current += 1
-    setSyncStatus('saving')
-    writeChainRef.current = writeChainRef.current.then(async () => {
-      try {
-        const res = await fetch(SYNC_API_URL, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ players: nextPlayers }),
-        })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const data = await res.json()
-        if (typeof data.updatedAt === 'number') {
-          lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
+  // 한 번 실패했다고 조용히 끝내지 않고, 잠시 뒤 최신 상태로 다시 보낸다.
+  const pushState = useCallback(
+    (nextPlayers) => {
+      savingCountRef.current += 1
+      setSyncStatus('saving')
+      writeChainRef.current = writeChainRef.current.then(async () => {
+        try {
+          const res = await fetch(SYNC_API_URL, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ players: nextPlayers }),
+          })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const data = await res.json()
+          if (typeof data.updatedAt === 'number') {
+            lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
+          }
+          unsavedRef.current = false
+          retryCountRef.current = 0
+          window.clearTimeout(retryTimerRef.current)
+          setSyncStatus('synced')
+        } catch {
+          unsavedRef.current = true
+          setSyncStatus('error')
+          scheduleRetry()
+        } finally {
+          savingCountRef.current = Math.max(0, savingCountRef.current - 1)
         }
-        setSyncStatus('synced')
-      } catch {
-        setSyncStatus('error')
-      } finally {
-        savingCountRef.current = Math.max(0, savingCountRef.current - 1)
-      }
-    })
-    return writeChainRef.current
-  }, [])
+      })
+      return writeChainRef.current
+    },
+    [scheduleRetry],
+  )
+  pushStateRef.current = pushState
 
   // 로컬 상태 변경 → 화면 + 서버 동시 반영 (React 상태 갱신 함수 밖에서 계산해 중복 전송 방지)
   const commitPlayers = useCallback(
@@ -183,11 +219,11 @@ export default function App() {
           const reshaped = JSON.stringify(normalized.players) !== JSON.stringify(data.players)
           if (normalized.changed || reshaped) void pushState(normalized.players)
         }
-        if (savingCountRef.current === 0) {
+        if (savingCountRef.current === 0 && !unsavedRef.current) {
           setSyncStatus('synced')
         }
       } catch {
-        if (active && savingCountRef.current === 0) {
+        if (active && savingCountRef.current === 0 && !unsavedRef.current) {
           setSyncStatus('error')
         }
       }
