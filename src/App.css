@@ -71,14 +71,18 @@ body,
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 34px;
   height: 34px;
-  border-radius: 11px;
-  font-size: 17px;
-  background: linear-gradient(150deg, #2f6ff0, #1b4bb5);
-  box-shadow: 0 4px 14px rgba(47, 111, 240, 0.35);
+  border-radius: 50%;
+  object-fit: cover;
+  background: #e33125;
+  box-shadow:
+    0 3px 12px rgba(227, 49, 37, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.16);
+  flex: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .brand-text h1 {
@@ -876,8 +880,6 @@ body,
   .brand-mark {
     width: 28px;
     height: 28px;
-    border-radius: 9px;
-    font-size: 14px;
   }
 
   .brand-text h1 {
@@ -1089,7 +1091,6 @@ body,
   .brand-mark {
     width: 26px;
     height: 26px;
-    font-size: 13px;
   }
 
   .bench {

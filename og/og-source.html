@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { width: 1200px; height: 630px; }
+      body {
+        font-family: "Noto Sans CJK KR", "Liberation Sans", sans-serif;
+        background: #0b1016;
+        color: #eef3f8;
+        overflow: hidden;
+      }
+      .card {
+        position: relative;
+        width: 1200px;
+        height: 630px;
+        background:
+          radial-gradient(720px 520px at 14% 8%, rgba(227, 49, 37, 0.28), transparent 62%),
+          radial-gradient(760px 620px at 88% 96%, rgba(31, 122, 63, 0.30), transparent 60%),
+          linear-gradient(155deg, #131c26 0%, #0b1016 58%, #080c11 100%);
+        overflow: hidden;
+      }
+      .grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+        background-size: 60px 60px;
+        mask-image: radial-gradient(900px 600px at 60% 50%, #000 35%, transparent 88%);
+      }
+
+      .left {
+        position: absolute;
+        left: 68px;
+        top: 62px;
+        width: 470px;
+      }
+      .logo-wrap {
+        width: 168px;
+        height: 168px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: radial-gradient(closest-side, rgba(227, 49, 37, 0.34), transparent 78%);
+        box-shadow: 0 18px 44px rgba(227, 49, 37, 0.22);
+      }
+      .logo-wrap img {
+        width: 168px;
+        height: 168px;
+        display: block;
+        filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45));
+      }
+      h1 {
+        margin-top: 36px;
+        font-family: "Liberation Sans", "Noto Sans CJK KR", sans-serif;
+        font-weight: 700;
+        font-size: 82px;
+        letter-spacing: -0.035em;
+        line-height: 1;
+        color: #ffffff;
+      }
+      .sub {
+        margin-top: 14px;
+        font-size: 39px;
+        font-weight: 700;
+        -webkit-text-stroke: 0.7px #f3f7fb;
+        letter-spacing: -0.01em;
+        color: #f3f7fb;
+      }
+      .sub .bar {
+        display: inline-block;
+        width: 46px;
+        height: 5px;
+        border-radius: 3px;
+        background: #e33125;
+        vertical-align: 12px;
+        margin-right: 16px;
+      }
+      .desc {
+        margin-top: 18px;
+        -webkit-text-stroke: 0.25px #93a7bb;
+        font-size: 23px;
+        line-height: 1.5;
+        color: #93a7bb;
+        letter-spacing: -0.01em;
+      }
+      .pills { margin-top: 26px; display: flex; gap: 10px; }
+      .pill {
+        font-size: 19px;
+        padding: 8px 16px;
+        border-radius: 999px;
+        color: #cfe0f0;
+        background: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+      }
+      .pill.hot { color: #ffd9d4; background: rgba(227, 49, 37, 0.18); border-color: rgba(227, 49, 37, 0.45); }
+
+      .pitch-card {
+        position: absolute;
+        left: 578px;
+        top: 72px;
+        width: 570px;
+        height: 486px;
+        border-radius: 26px;
+        padding: 10px;
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04));
+        box-shadow: 0 26px 60px rgba(0, 0, 0, 0.5);
+        transform: rotate(-2.4deg);
+      }
+      .pitch-inner {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        border-radius: 18px;
+        overflow: hidden;
+        background: #1f7a3f;
+      }
+      .stripes {
+        position: absolute;
+        inset: 0;
+        background: repeating-linear-gradient(90deg, rgba(255,255,255,0.055) 0 31.6px, transparent 31.6px 63.2px);
+      }
+      svg.lines { position: absolute; inset: 0; width: 100%; height: 100%; }
+      .token {
+        position: absolute;
+        width: 54px;
+        height: 54px;
+        margin: -27px 0 0 -27px;
+        border-radius: 50%;
+        border: 3px solid rgba(255, 255, 255, 0.92);
+        box-shadow: 0 6px 14px rgba(0, 0, 0, 0.42);
+      }
+      .token.blue { background: radial-gradient(circle at 34% 30%, #7db0fb, #1d4ed8); }
+      .token.orange { background: radial-gradient(circle at 34% 30%, #fcd34d, #d97706); }
+      .watermark {
+        position: absolute;
+        left: 26px;
+        top: 18px;
+        font-size: 16px;
+        letter-spacing: 0.16em;
+        color: rgba(255, 255, 255, 0.34);
+      }
+      .url {
+        position: absolute;
+        right: 74px;
+        bottom: 26px;
+        font-family: "Liberation Sans", sans-serif;
+        font-size: 20px;
+        color: rgba(210, 226, 240, 0.55);
+        letter-spacing: 0.02em;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="grid"></div>
+
+      <div class="left">
+        <div class="logo-wrap"><img src="../public/logo-tfc.png" alt="SK Telecom T-Football Club" /></div>
+        <h1>T-Board</h1>
+        <div class="sub"><span class="bar"></span>T축구 작전판</div>
+        <div class="desc">선수를 끌어다 놓으면 끝나는<br />우리 팀 하프코트 전술 보드</div>
+        <div class="pills">
+          <span class="pill hot">SK Telecom T-Football Club</span>
+          <span class="pill">실시간 공유</span>
+        </div>
+      </div>
+
+      <div class="pitch-card">
+        <div class="pitch-inner">
+          <div class="stripes"></div>
+          <svg class="lines" viewBox="0 0 680 540" preserveAspectRatio="none">
+            <g fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="4">
+              <rect x="18" y="14" width="644" height="497" />
+              <line x1="18" y1="14" x2="662" y2="14" />
+              <path d="M 253.4 14 A 86.6 86.6 0 0 0 426.6 14" />
+              <rect x="149.1" y="354.7" width="381.8" height="156.3" />
+              <rect x="253.25" y="458.9" width="173.5" height="52.1" />
+              <path d="M 270.8 354.7 A 86.6 86.6 0 0 0 409.2 354.7" />
+              <rect x="305.4" y="511" width="69.2" height="15" stroke-width="3" />
+              <path d="M 18 501.5 A 9.5 9.5 0 0 1 27.5 511" />
+              <path d="M 662 501.5 A 9.5 9.5 0 0 0 652.5 511" />
+            </g>
+            <circle cx="340" cy="14" r="4.5" fill="rgba(255,255,255,0.95)" />
+            <circle cx="340" cy="406.8" r="4.5" fill="rgba(255,255,255,0.95)" />
+          </svg>
+
+          <span class="token blue" style="left: 50%; top: 88%"></span>
+          <span class="token blue" style="left: 22%; top: 62%"></span>
+          <span class="token blue" style="left: 40%; top: 52%"></span>
+          <span class="token blue" style="left: 78%; top: 62%"></span>
+          <span class="token orange" style="left: 59%; top: 46%"></span>
+          <span class="token blue" style="left: 30%; top: 30%"></span>
+          <span class="token blue" style="left: 70%; top: 30%"></span>
+          <div class="watermark">우리 진영</div>
+        </div>
+      </div>
+
+      <div class="url">t-board-sooty.vercel.app</div>
+    </div>
+  </body>
+</html>
