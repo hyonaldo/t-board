@@ -1,0 +1,133 @@
+// T-Board 작전판 상태 관리 (명단, 좌표 규칙, 로컬 저장)
+//
+// 좌표 규칙 (중요)
+// - pos = { x, y } : x, y 모두 0~100 비율 좌표
+// - y 는 예전 풀코트(상대 골대 0 → 우리 골대 100) 기준 값을 그대로 보관한다.
+//   화면에는 우리 진영(y 50~100)만 그리므로, 그릴 때 yScreen = (y - 50) * 2 로 환산하고
+//   드래그로 놓을 때 y = 50 + (화면 세로 위치) / 2 로 되돌려 저장한다.
+//   이렇게 하면 예전에 저장된 작전판/서버 동기화 데이터와 충돌 없이 그대로 이어진다.
+
+export const SYNC_API_URL = 'https://t-board-sync.hunsu-omok.workers.dev/state'
+export const POLL_INTERVAL_MS = 2000
+
+const STORAGE_KEY = 't-board-state-v1' // 기존 키 유지 (저장 데이터 호환)
+
+export const GROUP = {
+  ATTENDING: 'attending',
+  ABSENT: 'absent',
+  GUEST: 'guest',
+}
+
+export const FIELD_TARGET = 11
+
+// 초기 명단 (참석 14명, 불참 10명, 용병 1~9) — 성 제외 이름 위주
+export const INITIAL_ATTENDING = [
+  '효균', '민규', '정혁', '대두', '창현', '순용', '범혁',
+  '영현', '춘페이', '용석', '준희', '용현', '상민', '재성',
+]
+
+export const INITIAL_ABSENT = [
+  '석현', '원철', '회화', '정우', '창훈',
+  '성윤', '승태', '우성', '성호', '성제',
+]
+
+export const INITIAL_GUESTS = Array.from({ length: 9 }, (_, i) => `용병${i + 1}`)
+
+// 기존 저장 데이터(성 포함 이름)도 현재 명단 이름으로 자동 치환하기 위한 매핑
+const NAME_BY_ID = Object.fromEntries([
+  ...INITIAL_ATTENDING.map((name, i) => [`att-${i}`, name]),
+  ...INITIAL_GUESTS.map((name, i) => [`guest-${i}`, name]),
+  ...INITIAL_ABSENT.map((name, i) => [`abs-${i}`, name]),
+])
+
+export function normalizePlayers(list) {
+  if (!Array.isArray(list)) return []
+  return list.map((p) => {
+    if (!p || typeof p !== 'object') return p
+    const next = NAME_BY_ID[p.id] ? { ...p, name: NAME_BY_ID[p.id] } : { ...p }
+    // 불참 선수는 작전판에 올라가 있을 수 없다 (예전 버전에서 남은 좌표 정리)
+    if (next.group === GROUP.ABSENT && next.pos) next.pos = null
+    return next
+  })
+}
+
+export function createInitialPlayers() {
+  return [
+    ...INITIAL_ATTENDING.map((name, i) => ({
+      id: `att-${i}`,
+      name,
+      group: GROUP.ATTENDING,
+      pos: null, // { x: 0..100, y: 0..100 } 또는 null(벤치)
+    })),
+    ...INITIAL_GUESTS.map((name, i) => ({
+      id: `guest-${i}`,
+      name,
+      group: GROUP.GUEST,
+      pos: null,
+    })),
+    ...INITIAL_ABSENT.map((name, i) => ({
+      id: `abs-${i}`,
+      name,
+      group: GROUP.ABSENT,
+      pos: null,
+    })),
+  ]
+}
+
+function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n))
+}
+
+export const clampPitchX = (n) => clamp(n, 5, 95)
+// 화면(우리 진영) 세로 비율 → 저장 좌표
+export const screenYToPosY = (pct) => clamp(50 + clamp(pct, 6, 94) / 2, 53, 97)
+// 저장 좌표 → 화면(우리 진영) 세로 비율
+export const posYToScreenY = (y) => clamp((y - 50) * 2, 0, 100)
+
+// 상대 진영(y < 50)에 남아 있는 말을 하프라인 안쪽으로 정리한다.
+export function normalizeToHalfCourt(list) {
+  let changed = false
+  const next = list.map((p) => {
+    if (!p || !p.pos) return p
+    if (p.pos.y >= 50) return p
+    changed = true
+    return { ...p, pos: { x: clampPitchX(p.pos.x), y: 54 } }
+  })
+  return { players: next, changed }
+}
+
+export function loadPlayers() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return createInitialPlayers()
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return normalizeToHalfCourt(normalizePlayers(parsed)).players
+    }
+  } catch {
+    // 저장 데이터 손상 시 초기값 사용
+  }
+  return createInitialPlayers()
+}
+
+export function savePlayers(players) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(players))
+  } catch {
+    // ignore (사파리 사생활 보호 모드 등)
+  }
+}
+
+export function countGroups(players) {
+  let onPitch = 0
+  let attending = 0
+  let absent = 0
+  let guest = 0
+  for (const p of players) {
+    if (p.pos) onPitch += 1
+    if (p.group === GROUP.ATTENDING) attending += 1
+    else if (p.group === GROUP.ABSENT) absent += 1
+    else if (p.group === GROUP.GUEST) guest += 1
+  }
+  return { onPitch, attending, absent, guest }
+}
