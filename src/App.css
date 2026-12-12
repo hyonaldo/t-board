@@ -341,6 +341,7 @@ body,
   cursor: grab;
   touch-action: none;
   -webkit-user-drag: none;
+  -webkit-touch-callout: none;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38);
   border: 2px solid rgba(255, 255, 255, 0.85);
   transition: transform 0.12s ease, box-shadow 0.12s ease;
@@ -1005,9 +1006,11 @@ body,
     --token-size: clamp(34px, min(7.1%, 8.6vmin), 46px);
   }
 
+  /* 모바일에서는 명단을 가리지 않도록 화면 위쪽에 잠깐 띄운다 */
   .toast {
     left: 50%;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+    top: calc(env(safe-area-inset-top, 0px) + 90px);
+    bottom: auto;
     transform: translateX(-50%);
     font-size: 12px;
     padding: 8px 14px;
