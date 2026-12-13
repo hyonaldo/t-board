@@ -887,6 +887,18 @@ await test('교체 페어: 구버전 클라이언트가 pairs 없이 quarters �
   assertEqual(cleared.json.match.quarters[0].pairs, [])
 })
 
+await test('KV 쓰기 한도 초과(429) 에러는 500 대신 429로 반환한다', async () => {
+  const env = makeEnv()
+  env.T_BOARD_KV.put = async () => {
+    throw new Error('KV PUT failed: 429 Too Many Requests')
+  }
+  const res = await call(env, 'PATCH', '/v2/match/2026-12-17', {
+    mutationId: 'quota-1',
+    patch: { opponent: '한도FC' },
+  })
+  assertStatus(res, 429)
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) {
   console.log(`실패: ${failures.join(', ')}`)

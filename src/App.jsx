@@ -59,6 +59,7 @@ const SYNC_LABEL = {
   synced: '실시간 동기화',
   saving: '저장 중...',
   error: '동기화 오류 · 재시도 중',
+  quota: '저장 횟수 초과(1일 1천회) · 오전 9시에 리셋돼요',
   pending: '저장 대기 · 눌러서 재시도',
 }
 
@@ -427,11 +428,11 @@ export default function App() {
             dropped += 1
             continue
           }
-          // 5xx/네트워크 오류: 횟수 제한 없이 백오프로 계속 재시도한다(#19).
+          // 5xx/네트워크 오류·429 한도 초과: 횟수 제한 없이 백오프로 계속 재시도한다(#19).
           // 대기 중인 변경은 브라우저에도 보관해 새로고침 뒤에 다시 보낸다.
           mut.retries = (mut.retries || 0) + 1
           savePendingQueue(queueRef.current)
-          setSyncStatus('error')
+          setSyncStatus(err && err.status === 429 ? 'quota' : 'error')
           window.clearTimeout(retryTimerRef.current)
           retryTimerRef.current = window.setTimeout(() => void processQueue(), retryDelay(mut.retries))
           return
@@ -1572,13 +1573,19 @@ export default function App() {
             className={`sync-badge sync-${syncStatus}`}
             data-sync={syncStatus}
             onClick={() => {
-              if (syncStatus !== 'error' && syncStatus !== 'pending') return
+              if (syncStatus !== 'error' && syncStatus !== 'pending' && syncStatus !== 'quota') return
               window.clearTimeout(retryTimerRef.current)
               for (const mut of queueRef.current) mut.retries = 0
               setSyncStatus('saving')
               void processQueue()
             }}
-            title={syncStatus === 'error' || syncStatus === 'pending' ? '눌러서 지금 다시 저장' : '동기화 상태'}
+            title={
+              syncStatus === 'quota'
+                ? '1일 저장 횟수(1천회)를 초과했어요. 오전 9시에 리셋돼요. 눌러서 다시 시도'
+                : syncStatus === 'error' || syncStatus === 'pending'
+                  ? '눌러서 지금 다시 저장'
+                  : '동기화 상태'
+            }
           >
             {SYNC_LABEL[syncStatus]}
           </button>

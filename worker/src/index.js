@@ -689,6 +689,10 @@ export default {
       if (error instanceof HttpError) {
         return jsonResponse({ error: error.message }, error.status)
       }
+      // Cloudflare KV 일일 무료 쓰기 한도 초과 시 클라이언트가 구분할 수 있게 429로 전달한다.
+      if (error && typeof error.message === 'string' && error.message.includes('429')) {
+        return jsonResponse({ error: 'KV write limit exceeded' }, 429)
+      }
       return jsonResponse({ error: 'Internal Server Error' }, 500)
     }
   },
