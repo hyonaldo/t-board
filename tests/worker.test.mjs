@@ -413,7 +413,8 @@ await test('PATCH 잘못된 patch는 400이고 저장/버전/mutation 기록이 
 
 await test('ops stat/opponentScore 증감과 0..99 클램프', async () => {
   const env = makeEnv()
-  const patch = (mutationId, ops) => call(env, 'PATCH', '/v2/match/2026-12-13', { mutationId, ops })
+  // 구 클라이언트처럼 patch: null 을 함께 보내도 ops가 적용돼야 한다
+  const patch = (mutationId, ops) => call(env, 'PATCH', '/v2/match/2026-12-13', { mutationId, patch: null, ops })
 
   let res = await patch('m1', [
     { type: 'stat', quarter: 0, playerId: 'p1', field: 'g', delta: 1 },

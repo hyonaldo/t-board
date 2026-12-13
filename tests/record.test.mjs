@@ -3,6 +3,7 @@ import assert from 'node:assert'
 import {
   OWN_GOAL_ID,
   applyPlayersToRecord,
+  badgeMap,
   diffPatch,
   emptyMatch,
   migrateLegacy,
@@ -61,6 +62,7 @@ check('출전: 배치 1 · GK 0 · 교체 0.5 둘 다', () => {
   assert.equal(playTotal(m, 'gk'), 0)
   m.quarters[1].positions = { a: { x: 50, y: 75 } }
   assert.equal(playTotal(m, 'a'), 1.5)
+  assert.deepEqual(badgeMap(m), { a: '1.5', b: '0.5' })
 })
 
 check('players 반영: 출석 순서 부여·불참 제거·숨김', () => {

@@ -20,7 +20,12 @@ export default function RecordPanel({
   onOpenStats,
 }) {
   const nameOf = new Map(roster.map((r) => [r.id, r]))
-  const ids = attendanceOrder(match)
+  // 참석자별 기록은 이름 가나다순, 용병 그룹은 맨 아래 (출석 순서는 통계·결과 글에만 남긴다)
+  const ids = attendanceOrder(match).sort((a, b) => {
+    const guestDiff = (nameOf.get(a)?.guest ? 1 : 0) - (nameOf.get(b)?.guest ? 1 : 0)
+    if (guestDiff) return guestDiff
+    return (nameOf.get(a)?.name || a).localeCompare(nameOf.get(b)?.name || b, 'ko')
+  })
   const total = matchScore(match)
   const cur = quarterScore(match, quarter)
   const own = playerTotals(match, OWN_GOAL_ID)
@@ -105,7 +110,7 @@ export default function RecordPanel({
             </tr>
           </thead>
           <tbody>
-            {ids.map((id, i) => {
+            {ids.map((id) => {
               const t = playerTotals(match, id)
               const play = playTotal(match, id)
               const curPlay = playValue(match, quarter, id)
@@ -113,7 +118,7 @@ export default function RecordPanel({
               return (
                 <tr key={id}>
                   <th>
-                    <span className="att-order">{i + 1}</span> {name}
+                    {name}
                     {nameOf.get(id)?.guest && <span className="chip chip-guest">용병</span>}
                   </th>
                   <td>

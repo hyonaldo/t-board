@@ -481,9 +481,12 @@ async function handleMatch(request, env, date) {
     ) {
       badRequest(`mutationId must be a string of 1..${MAX_MUTATION_ID_LENGTH} characters`)
     }
-    if (patch !== undefined && !isPlainObject(patch)) badRequest('patch must be an object')
-    if (ops !== undefined) assertOps(ops)
-    if (patch === undefined && ops === undefined) badRequest('patch or ops required')
+    // 구 클라이언트가 patch: null 로 보내는 경우도 받아준다
+    if (patch !== undefined && patch !== null && !isPlainObject(patch)) badRequest('patch must be an object')
+    if (ops !== undefined && ops !== null) assertOps(ops)
+    if ((patch === undefined || patch === null) && (ops === undefined || ops === null)) {
+      badRequest('patch or ops required')
+    }
 
     const current = await loadMatch(env, date)
     const match = current ? current.data : emptyMatch(date)
@@ -501,12 +504,12 @@ async function handleMatch(request, env, date) {
 
     // patch를 먼저 병합한 뒤 ops 증감을 적용한다. mutationIds는 patch로 바꿀 수 없다.
     const merged = clone(match)
-    if (patch !== undefined) {
+    if (patch !== undefined && patch !== null) {
       const { mutationIds: _ignored, ...rest } = patch
       deepMerge(merged, rest)
     }
     const normalized = normalizeMatch(merged, date)
-    if (ops !== undefined) applyOps(normalized, ops)
+    if (ops !== undefined && ops !== null) applyOps(normalized, ops)
     normalized.mutationIds = [...normalized.mutationIds, mutationId].slice(-MAX_MUTATION_IDS)
 
     const saved = await saveRecord(env, MATCH_PREFIX + date, 'match', normalized, current)
