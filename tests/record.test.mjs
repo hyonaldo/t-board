@@ -1,5 +1,6 @@
 // 경기 기록 모델 단위 테스트 (마이그레이션·점수 연동·출전·통계·CSV)
 import assert from 'node:assert'
+import { fitTextToWidth } from '../src/board.js'
 import {
   OWN_GOAL_ID,
   applyPlayersToRecord,
@@ -109,5 +110,23 @@ check('시즌 통계 + CSV BOM', () => {
   assert.ok(reportText(m1, roster).includes('2 : 0') || reportText(m1, roster).includes('3 : 0'))
 })
 
+check('이미지 글자 말줄임: 폭을 넘으면 …로 자른다', () => {
+  const measure = (t) => t.length * 10
+  assert.equal(fitTextToWidth('짧은이름', 100, measure), '짧은이름')
+  const long = fitTextToWidth('성남시판교테크노밸리연합축구단A팀B팀C팀D', 120, measure)
+  assert(long.endsWith('…'), long)
+  assert(measure(long) <= 120, `${measure(long)}`)
+  assert.equal(fitTextToWidth('', 100, measure), '')
+})
+
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)
 process.exit(failed ? 1 : 0)
+
+check('이미지 글자 말줄임: 폭을 넘으면 …로 자른다', () => {
+  const measure = (t) => t.length * 10
+  assert.equal(fitTextToWidth('짧은이름', 100, measure), '짧은이름')
+  const long = fitTextToWidth('성남시판교테크노밸리연합축구단A팀B팀C팀D', 120, measure)
+  assert(long.endsWith('…'), long)
+  assert(measure(long) <= 120, `${measure(long)}`)
+  assert.equal(fitTextToWidth('', 100, measure), '')
+})

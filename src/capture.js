@@ -1,4 +1,4 @@
-import { GROUP, isGuestPlayer, posYToScreenY } from './board'
+import { GROUP, fitTextToWidth, isGuestPlayer, posYToScreenY } from './board'
 import { OWN_GOAL_ID, attendanceOrder, matchScore, playerTotals, quarterScore } from './record'
 
 const TOKEN_COLORS = {
@@ -16,6 +16,8 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y, x + w, y, r)
   ctx.closePath()
 }
+
+const fitCanvasText = (ctx, text, maxWidth) => fitTextToWidth(text, maxWidth, (t) => ctx.measureText(t).width)
 
 function dateLabel() {
   const now = new Date()
@@ -325,11 +327,22 @@ export async function buildShareImageBlob(match, roster) {
   ctx.textBaseline = 'alphabetic'
   ctx.font = '800 46px -apple-system, "Apple SD Gothic Neo", sans-serif'
   ctx.fillText(`${match.date.replace(/-/g, '.')} 경기결과`, textX, 68)
+  ctx.font = '600 24px -apple-system, "Apple SD Gothic Neo", sans-serif'
+  const attendanceText = `출석 ${Object.keys(match.attendance).length}명`
+  const attendanceWidth = ctx.measureText(attendanceText).width
   ctx.font = '700 30px -apple-system, "Apple SD Gothic Neo", sans-serif'
-  ctx.fillText(`vs ${match.opponent || '상대팀'}   ${total.us} : ${total.them}  ${result}`, textX, 118)
+  // 점수·결과는 그대로 두고 상대팀 이름만 폭에 맞게 줄인다
+  const scoreSuffix = `   ${total.us} : ${total.them}  ${result}`
+  const suffixWidth = ctx.measureText(scoreSuffix).width
+  const nameText = fitCanvasText(
+    ctx,
+    `vs ${match.opponent || '상대팀'}`,
+    Math.max(80, W - 32 - attendanceWidth - 24 - textX - suffixWidth),
+  )
+  ctx.fillText(nameText + scoreSuffix, textX, 118)
   ctx.textAlign = 'right'
   ctx.font = '600 24px -apple-system, "Apple SD Gothic Neo", sans-serif'
-  ctx.fillText(`출석 ${Object.keys(match.attendance).length}명`, W - 32, 118)
+  ctx.fillText(attendanceText, W - 32, 118)
 
   match.quarters.forEach((_, i) => {
     const x = gap + (i % 2) * (cellW + gap)
@@ -370,7 +383,8 @@ export async function buildShareImageBlob(match, roster) {
       ctx.font = `${ri === 0 || ci === 0 ? 700 : 800} ${ci === 0 ? 24 : 28}px -apple-system, "Apple SD Gothic Neo", sans-serif`
       ctx.textAlign = ci === 0 ? 'left' : 'center'
       ctx.textBaseline = 'middle'
-      ctx.fillText(String(v), ci === 0 ? cx + 18 : cx + colW[ci] / 2, ry + 30)
+      const label = ci === 0 && ri > 0 ? fitCanvasText(ctx, String(v), colW[0] - 40) : String(v)
+      ctx.fillText(label, ci === 0 ? cx + 18 : cx + colW[ci] / 2, ry + 30)
       cx += colW[ci]
     })
   })

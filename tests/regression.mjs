@@ -219,6 +219,10 @@ async function makePage(browser, { viewport, seed, hasTouch = false, legacyOnly 
         // 실제 Worker 계약: patch: null 은 보내지 않는다 (예전 400 버그 재발 방지)
         if ('patch' in body && body.patch === null) return json({ error: 'patch must be an object' }, 400)
         state.patches.push({ date, ...body })
+        // 실제 Worker와 같은 규칙: patch 키가 있으면 반드시 객체여야 한다.
+        if (body.patch !== undefined && (body.patch === null || typeof body.patch !== 'object' || Array.isArray(body.patch))) {
+          return json({ error: 'patch must be an object' }, 400)
+        }
         const cur = entry || {
           match: { date, opponent: '', attendance: {}, quarters: [emptyQuarter(), emptyQuarter(), emptyQuarter(), emptyQuarter()] },
           version: 0,
@@ -1053,6 +1057,97 @@ async function mobileScrollTests(browser) {
   await context.close()
 }
 
+async function recordSyncTests(browser) {
+  console.log('\n== 기록 저장 동기화·기록 표 레이아웃 ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+  })
+  const serverMatch = () => state.store.matches.get(todayKey())?.match
+
+  // 골/어시 + 상대점수는 증감 연산으로 저장되어야 한다 (patch:null 로 400 받던 회귀)
+  const row = page.locator('.record-table.players tbody tr', { hasText: '가선수' })
+  await row.getByRole('button', { name: '가선수 골 더하기' }).click()
+  await row.getByRole('button', { name: '가선수 어시 더하기' }).click()
+  await page.getByRole('button', { name: '상대 점수 더하기' }).click()
+  await sleep(900)
+  const m = serverMatch()
+  check('골/어시/상대점수가 서버에 저장됨',
+    m?.quarters?.[0]?.stats?.a1?.g === 1 && m.quarters[0].stats.a1.a === 1 && m.quarters[0].opponentScore === 1,
+    JSON.stringify(m?.quarters?.[0] || null))
+  check('증감 연산 요청에 patch:null 을 보내지 않음',
+    state.patches.every((p) => p.patch !== null),
+    JSON.stringify(state.patches.filter((p) => p.patch === null).slice(0, 2)))
+  check('400 응답 없음', state.patches.every((p) => p.status !== 400))
+
+  // 새로고침 후에도 점수 유지
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.pitch')
+  await sleep(1200)
+  check('새로고침 후에도 골 기록 유지',
+    (await page.locator('.quarter-chip').first().innerText()).includes('1:1'),
+    await page.locator('.quarter-chip').first().innerText())
+
+  // 기록 표가 벤치 폭 안에 들어와 −/+ 가 잘리지 않는다 (데스크톱·태블릿)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await sleep(300)
+  const desk = await page.evaluate(() => {
+    const panel = document.querySelector('.record-panel')
+    const table = document.querySelector('.record-table.players')
+    return { panelW: panel.clientWidth, tableW: table.scrollWidth }
+  })
+  check('1280px: 기록 표가 패널 폭 안에 들어옴', desk.tableW <= desk.panelW + 1,
+    `table=${desk.tableW} panel=${desk.panelW}`)
+  await page.setViewportSize({ width: 960, height: 900 })
+  await sleep(300)
+  const tab = await page.evaluate(() => {
+    const panel = document.querySelector('.record-panel')
+    const table = document.querySelector('.record-table.players')
+    const row = table.querySelector('tbody tr')
+    const cells = [...row.children].map((c) => c.getBoundingClientRect())
+    const panelBox = panel.getBoundingClientRect()
+    return {
+      panelW: panel.clientWidth,
+      tableW: table.scrollWidth,
+      lastRight: Math.max(...cells.map((c) => c.right)),
+      panelRight: panelBox.right,
+    }
+  })
+  check('960px(태블릿): 기록 표·버튼이 패널 안에 들어옴',
+    tab.tableW <= tab.panelW + 1 && tab.lastRight <= tab.panelRight - 6,
+    JSON.stringify(tab))
+  await page.screenshot({ path: '/workspace/downloads/tboard-record-table-960.png' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await sleep(300)
+  const mob = await page.evaluate(() => {
+    const panel = document.querySelector('.record-panel')
+    const table = document.querySelector('.record-table.players')
+    return { panelW: panel.clientWidth, tableW: table.scrollWidth, docW: document.documentElement.scrollWidth, vw: window.innerWidth }
+  })
+  check('390px: 기록 표·가로 넘침 없음', mob.tableW <= mob.panelW + 1 && mob.docW <= mob.vw + 1, JSON.stringify(mob))
+
+  // 서버가 400을 돌려줘도 뒤에 쌓인 변경은 계속 저장된다
+  state.patches.length = 0
+  let forced400 = false
+  await page.route(/\/v2\/match\//, (route) => {
+    if (!forced400 && route.request().method() === 'PATCH') {
+      forced400 = true
+      return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"forced"}' })
+    }
+    return route.fallback()
+  })
+  await page.getByRole('button', { name: '자책/미기록 골 더하기' }).click()
+  await sleep(400)
+  await page.locator('.match-opp').fill('재시도상대')
+  await page.locator('.match-opp').blur()
+  await sleep(1200)
+  check('400 이후에도 다음 변경(상대팀)은 저장됨',
+    serverMatch().opponent === '재시도상대', serverMatch().opponent)
+
+  check('기록 동기화: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
 // ONLY=import 처럼 한 묶음만 돌려 디버깅할 수 있다 (배포 전에는 비워두고 전부 실행)
 const ONLY = process.env.ONLY || ''
 const run = (name) => !ONLY || ONLY === name
@@ -1065,6 +1160,7 @@ try {
   if (run('brand')) await brandAndShareTests(browser)
   if (run('sync')) await syncRetryTests(browser)
   if (run('record')) await recordTests(browser)
+  if (run('recordsync')) await recordSyncTests(browser)
   if (run('scroll')) await mobileScrollTests(browser)
   if (run('import')) await rosterImportTests(browser, {
     check,
