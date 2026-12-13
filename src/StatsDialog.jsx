@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { downloadBlob } from './capture'
-import { matchScore, normalizeMatch, seasonCsv, seasonStats } from './record'
+import { formatAvgOrder, matchScore, normalizeMatch, seasonCsv, seasonStats } from './record'
 
 // 시즌 통계: 연도 선택, 순위, 경기 목록, CSV 내보내기
 export default function StatsDialog({ roster, currentDate, loadYear, onOpenMatch, onClose, showToast }) {
@@ -69,9 +69,12 @@ export default function StatsDialog({ roster, currentDate, loadYear, onOpenMatch
         )}
         {matches && matches.length > 0 && (
           <>
-            <table className="record-table players" aria-label="선수별 시즌 순위">
+            <table className="record-table season" aria-label="선수별 시즌 순위">
               <thead>
-                <tr><th>이름</th><th>출석</th><th>출전</th><th>골</th><th>어시</th></tr>
+                <tr>
+                  <th>이름</th><th>출석</th><th>출전</th><th>골</th><th>어시</th>
+                  <th title="평균 도착순서 · 1등 도착 횟수">도착</th>
+                </tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
@@ -85,10 +88,15 @@ export default function StatsDialog({ roster, currentDate, loadYear, onOpenMatch
                     <td>{r.play}Q</td>
                     <td><strong>{r.g}</strong></td>
                     <td>{r.a}</td>
+                    <td className="arr-cell" title={`평균 도착순서 ${formatAvgOrder(r.avgOrder)} · 1등 도착 ${r.firstArrivals}회`}>
+                      <span>{formatAvgOrder(r.avgOrder)}</span>
+                      <small>1등 {r.firstArrivals}</small>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            <p className="record-note">도착: 평균 도착순서 · 1등 도착 횟수 (CSV에도 같은 값이 들어갑니다)</p>
             <h3 className="record-sub">경기 목록</h3>
             <ul className="match-list">
               {sortedMatches.map((raw) => {

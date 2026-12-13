@@ -506,7 +506,11 @@ export function diffPatch(prev, next) {
   return Object.keys(patch).length ? patch : undefined
 }
 
-// 시즌 통계 집계: 경기 목록 → 선수별 출석/출전/골/어시
+// 시즌 통계 집계: 경기 목록 → 선수별 출석/출전/골/어시 + 도착 순서
+// 도착 순서는 경기마다 attendance[id] 에 이미 저장된 번호(1부터)를 그대로 모아 쓴다.
+//   avgOrder     : 출석한 경기의 도착순서 평균(소수 1자리, 기록 없으면 null)
+//   firstArrivals: 1등 도착(=도착순서 1) 횟수 — 연말 '얼리버드상' 근거
+// 저장 구조는 바꾸지 않는다(이미 있는 번호를 집계만 한다).
 export function seasonStats(matches, roster) {
   const nameOf = new Map(roster.map((r) => [r.id, r]))
   const rows = new Map()
@@ -521,13 +525,25 @@ export function seasonStats(matches, roster) {
         play: 0,
         g: 0,
         a: 0,
+        orderSum: 0,
+        orderCount: 0,
+        firstArrivals: 0,
       })
     }
     return rows.get(id)
   }
   for (const match of matches) {
     const m = normalizeMatch(match, match?.date)
-    for (const id of Object.keys(m.attendance)) ensure(id).attended += 1
+    for (const [id, seq] of Object.entries(m.attendance)) {
+      const row = ensure(id)
+      row.attended += 1
+      const n = Number(seq)
+      if (Number.isFinite(n) && n > 0) {
+        row.orderSum += n
+        row.orderCount += 1
+        if (n === 1) row.firstArrivals += 1
+      }
+    }
     const ids = new Set([
       ...Object.keys(m.attendance),
       ...m.quarters.flatMap((q) => Object.keys(q.stats)),
@@ -541,9 +557,30 @@ export function seasonStats(matches, roster) {
       row.a += t.a
     }
   }
-  return [...rows.values()].sort(
-    (x, y) => y.g - x.g || y.a - x.a || y.play - x.play || x.name.localeCompare(y.name, 'ko'),
-  )
+  return [...rows.values()]
+    .map((r) => ({
+      ...r,
+      avgOrder: r.orderCount ? r.orderSum / r.orderCount : null,
+    }))
+    .sort(
+      (x, y) => y.g - x.g || y.a - x.a || y.play - x.play || x.name.localeCompare(y.name, 'ko'),
+    )
+}
+
+// 도착순서 표기: 평균은 소수 1자리, 기록이 없으면 '-'
+export function formatAvgOrder(avgOrder) {
+  return avgOrder == null || !Number.isFinite(Number(avgOrder))
+    ? '-'
+    : Number(avgOrder).toFixed(1)
+}
+
+// 그 경기의 1등 도착 선수 이름 목록(도착순서 1인 선수).
+export function firstArrivalNames(match, roster) {
+  const m = normalizeMatch(match, match?.date)
+  const nameOf = new Map(roster.map((r) => [r.id, r.name]))
+  return Object.entries(m.attendance)
+    .filter(([, seq]) => Number(seq) === 1)
+    .map(([id]) => nameOf.get(id) || '(삭제된 선수)')
 }
 
 const csvCell = (v) => {
@@ -552,22 +589,35 @@ const csvCell = (v) => {
 }
 
 // 연말에 시트로 열어보는 CSV (한글 깨짐 방지 BOM 포함)
+// 도착순서 열 덕분에 골/어시뿐 아니라 도착 순서로도 시상을 뽑을 수 있다.
 export function seasonCsv(year, matches, roster) {
   const lines = []
   lines.push([`${year} 시즌 기록`].map(csvCell).join(','))
-  lines.push(['이름', '용병', '출석', '출전(Q)', '골', '어시'].join(','))
+  lines.push(['이름', '용병', '출석', '출전(Q)', '골', '어시', '평균 도착순서', '1등 도착'].join(','))
   for (const r of seasonStats(matches, roster)) {
-    lines.push([r.name, r.guest ? '용병' : '', r.attended, r.play, r.g, r.a].map(csvCell).join(','))
+    lines.push(
+      [r.name, r.guest ? '용병' : '', r.attended, r.play, r.g, r.a, formatAvgOrder(r.avgOrder), r.firstArrivals]
+        .map(csvCell)
+        .join(','),
+    )
   }
   lines.push('')
-  lines.push(['날짜', '상대팀', '우리', '상대', '결과', '출석'].join(','))
+  lines.push(['날짜', '상대팀', '우리', '상대', '결과', '출석', '1등 도착'].join(','))
   const sorted = [...matches].sort((a, b) => String(a.date).localeCompare(String(b.date)))
   for (const raw of sorted) {
     const m = normalizeMatch(raw, raw?.date)
     const s = matchScore(m)
     const result = s.us > s.them ? '승' : s.us < s.them ? '패' : '무'
     lines.push(
-      [m.date, m.opponent, s.us, s.them, result, Object.keys(m.attendance).length]
+      [
+        m.date,
+        m.opponent,
+        s.us,
+        s.them,
+        result,
+        Object.keys(m.attendance).length,
+        firstArrivalNames(m, roster).join(' / '),
+      ]
         .map(csvCell)
         .join(','),
     )

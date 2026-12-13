@@ -2332,6 +2332,109 @@ async function featurePairAllQuarters(browser) {
   await context.close()
 }
 
+// ===========================================================================
+// 시즌 CSV 도착순서 통계 (2026-12-14 사용자 요청: "csv에 도착순서 관련내용 추가 개발해")
+// 골/어시뿐 아니라 도착 순서로도 연말 시상을 뽑을 수 있게, 저장된 attendance 번호를
+//   · 시즌 통계 표: '도착' 열(평균 도착순서 · 1등 도착 횟수)
+//   · CSV: '평균 도착순서'(소수 1자리, 없으면 -) · '1등 도착' 열, 경기별 표에는 그 경기 1등 도착 선수
+// 로 집계한다. 저장 구조는 그대로(이미 있는 번호만 집계)다.
+async function seasonArrivalTests(browser) {
+  console.log('\n== 시즌 CSV 도착순서 통계 ==')
+  const past1 = {
+    date: '2026-01-04',
+    opponent: '과거상대',
+    attendance: { a1: 1, a2: 2 },
+    quarters: [
+      { positions: { a1: { x: 50, y: 70 } }, opponentScore: 1, stats: { a1: { g: 2, a: 1 } }, playOverride: {}, pairs: [] },
+      emptyQuarter(), emptyQuarter(), emptyQuarter(),
+    ],
+  }
+  const past2 = {
+    date: '2026-01-11',
+    opponent: '과거상대2',
+    attendance: { a2: 1, g2: 2, a1: 3 },
+    quarters: [
+      { positions: { a2: { x: 40, y: 70 } }, opponentScore: 1, stats: { a2: { g: 1, a: 0 } }, playOverride: {}, pairs: [] },
+      emptyQuarter(), emptyQuarter(), emptyQuarter(),
+    ],
+  }
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+    extraMatches: [past1, past2],
+  })
+
+  await page.getByRole('button', { name: '더보기' }).click()
+  await page.getByRole('menuitem', { name: /시즌 통계/ }).click()
+  await page.waitForSelector('.stats-modal .record-table.season', { timeout: 10000 })
+
+  const head = await page.$$eval('.stats-modal .record-table.season thead th', (els) =>
+    els.map((e) => e.textContent.trim()))
+  check('시즌 통계 표에 도착 열', JSON.stringify(head) === JSON.stringify(['이름', '출석', '출전', '골', '어시', '도착']), head.join(','))
+
+  const arrCell = async (name) =>
+    page.locator('.stats-modal .record-table.season tbody tr', { hasText: name }).locator('.arr-cell')
+  const a1Cell = (await (await arrCell('가선수')).innerText()).replace(/\s+/g, ' ').trim()
+  const a2Cell = (await (await arrCell('나선수')).innerText()).replace(/\s+/g, ' ').trim()
+  // 가선수 도착순서 1(오늘)·1(1/4)·3(1/11) → 평균 1.7, 1등 2회
+  check('도착 열: 평균 도착순서 1자리', a1Cell.includes('1.7'), a1Cell)
+  check('도착 열: 1등 도착 횟수', a1Cell.includes('1등 2'), a1Cell)
+  // 나선수 2·2·1 → 평균 1.7, 1등 1회
+  check('도착 열: 다른 선수도 각자 집계', a2Cell.includes('1.7') && a2Cell.includes('1등 1'), a2Cell)
+
+  // CSV: 헤더·선수 행·경기별 1등 도착
+  const csvPromise = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
+  await page.getByRole('button', { name: 'CSV 내보내기' }).click()
+  const csvDl = await csvPromise
+  let csvText = ''
+  if (csvDl) {
+    const file = `/tmp/tboard-arrival-${Date.now()}.csv`
+    await csvDl.saveAs(file)
+    csvText = fs.readFileSync(file).toString('utf8')
+  }
+  const lines = csvText.replace(/^\uFEFF/, '').split('\r\n')
+  check('CSV 헤더: 평균 도착순서·1등 도착',
+    lines[1] === '이름,용병,출석,출전(Q),골,어시,평균 도착순서,1등 도착', lines[1])
+  check('CSV 선수 행: 평균 도착순서·1등 도착 값',
+    lines.includes('가선수,,3,1,2,1,1.7,2'), lines.slice(2, 6).join(' | '))
+  check('CSV 선수 행: 두 번째 선수',
+    lines.includes('나선수,,3,1,1,0,1.7,1'), lines.slice(2, 6).join(' | '))
+  check('CSV 경기별 표: 1등 도착 열',
+    lines.includes('날짜,상대팀,우리,상대,결과,출석,1등 도착'), lines.join(' | ').slice(0, 200))
+  check('CSV 경기별 1등 도착 선수 (1/4)',
+    lines.includes('2026-01-04,과거상대,2,1,승,2,가선수'), lines.join(' | '))
+  check('CSV 경기별 1등 도착 선수 (1/11)',
+    lines.includes('2026-01-11,과거상대2,1,1,무,3,나선수'), lines.join(' | '))
+
+  // 레이아웃: 도착 열이 붙어도 1280·960·390 에서 모달 밖으로 넘치지 않는다
+  for (const width of [1280, 960, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await sleep(350)
+    const box = await page.evaluate(() => {
+      const modal = document.querySelector('.stats-modal')
+      const table = document.querySelector('.stats-modal .record-table.season')
+      const cells = [...table.querySelectorAll('thead th')].map((c) => c.getBoundingClientRect())
+      return {
+        modalW: modal.clientWidth,
+        modalRight: modal.getBoundingClientRect().right,
+        tableW: table.scrollWidth,
+        lastRight: Math.max(...cells.map((c) => c.right)),
+        docW: document.documentElement.scrollWidth,
+        vw: window.innerWidth,
+      }
+    })
+    check(`${width}px: 시즌 통계 도착 열 넘침 없음`,
+      box.tableW <= box.modalW + 1 && box.lastRight <= box.modalRight + 1 && box.docW <= box.vw + 1,
+      JSON.stringify(box))
+    if (process.env.SHOT) {
+      await page.screenshot({ path: `${DOWNLOAD_DIR}/tboard-season-arrival-${width}.png` })
+    }
+  }
+
+  check('도착순서 통계: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
 // ONLY=import 처럼 한 묶음만 돌려 디버깅할 수 있다 (배포 전에는 비워두고 전부 실행)
 const ONLY = process.env.ONLY || ''
 const run = (name) => !ONLY || ONLY === name
@@ -2345,6 +2448,7 @@ try {
   if (run('sync')) await syncRetryTests(browser)
   if (run('record')) await recordTests(browser)
   if (run('recordsync')) await recordSyncTests(browser)
+  if (run('arrival')) await seasonArrivalTests(browser)
   if (run('scroll')) await mobileScrollTests(browser)
   if (run('issues')) await issueTests(browser)
   if (run('pair')) await featurePairTests(browser)
