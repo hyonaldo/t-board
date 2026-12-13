@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:regression": "node tests/regression.mjs",
-    "test:parse": "node tests/parse.test.mjs"
+    "test:parse": "node tests/parse.test.mjs",
+    "test:record": "node tests/record.test.mjs",
+    "test:worker": "node tests/worker.test.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

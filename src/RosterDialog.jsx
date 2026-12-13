@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { GROUP, MAX_NAME_LENGTH, isGuestPlayer, sortByName } from './board'
 
 // 선수 말 추가·이름 변경·삭제
-export default function RosterDialog({ players, onAdd, onRename, onDelete, onClose }) {
+export default function RosterDialog({ players, hiddenPlayers = [], onAdd, onRename, onDelete, onRestore, onClose }) {
   const [name, setName] = useState('')
   const [guest, setGuest] = useState(false)
   const [editingId, setEditingId] = useState(null)
@@ -55,8 +55,7 @@ export default function RosterDialog({ players, onAdd, onRename, onDelete, onClo
             ref={inputRef}
             type="text"
             className="name-input"
-            placeholder="이름 (예: 홍길동)"
-            maxLength={MAX_NAME_LENGTH}
+            placeholder="이름 (쉼표로 여러 명 가능)"
             value={name}
             onChange={(e) => setName(e.target.value)}
             aria-label="추가할 선수 이름"
@@ -70,7 +69,7 @@ export default function RosterDialog({ players, onAdd, onRename, onDelete, onClo
           </button>
         </form>
         <p className="modal-note">
-          새 말은 <strong>참석</strong> 명단에 들어갑니다. 이름은 {MAX_NAME_LENGTH}자까지.
+          새 말은 <strong>참석</strong> 명단에 들어갑니다. 쉼표로 여러 명을 한 번에 넣을 수 있고, 이름은 {MAX_NAME_LENGTH}자까지예요. 삭제는 숨김 처리라 과거 통계 이름은 남아요.
         </p>
 
         <div className="roster-head">
@@ -121,6 +120,27 @@ export default function RosterDialog({ players, onAdd, onRename, onDelete, onClo
             </li>
           ))}
         </ul>
+
+        {hiddenPlayers.length > 0 && (
+          <>
+            <div className="roster-head">
+              <span>숨긴 선수</span>
+              <span className="roster-count">{hiddenPlayers.length}명 · 과거 통계는 유지돼요</span>
+            </div>
+            <ul className="roster-list hidden-list">
+              {sortByName(hiddenPlayers).map((p) => (
+                <li key={p.id}>
+                  <span className="roster-dot absent" />
+                  <span className="roster-name">{p.name}</span>
+                  {isGuestPlayer(p) && <span className="chip chip-guest">용병</span>}
+                  <button type="button" className="mini-btn" onClick={() => onRestore?.(p)}>
+                    복원
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </div>
     </div>
   )

@@ -127,7 +127,9 @@ export async function rosterImportTests(browser, ctx) {
       })
     })
     check(`모바일 ${width}px: 명단·말 추가 버튼이 한 줄에 함께 보임`, bothVisible && inBar, `label=${label} inBar=${inBar}`)
-    check(`모바일 ${width}px: 짧은 라벨 + 가로 오버플로 없음`, noOverflow && /명단/.test(label) && !label.includes('업로드'), `${label} overflow=${!noOverflow}`)
+    // 390px에서는 [명단 업로드] 전체 라벨이 한 줄로 들어가고, 360px에서는 짧은 라벨 유지
+    const labelOk = width >= 390 ? label.includes('명단 업로드') : /명단/.test(label) && !label.includes('업로드')
+    check(`모바일 ${width}px: 라벨 한 줄 + 가로 오버플로 없음`, noOverflow && labelOk, `${label} overflow=${!noOverflow}`)
 
     await importBtn.click()
     await sleep(200)

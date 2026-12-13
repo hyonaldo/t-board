@@ -56,6 +56,7 @@ async function resolveBaseUrl() {
 
 const BASE_URL = await resolveBaseUrl()
 const SYNC_URL = 'https://t-board-sync.hunsu-omok.workers.dev/state'
+const SYNC_PATTERN = '**t-board-sync.hunsu-omok.workers.dev/**'
 
 let passed = 0
 let failed = 0
@@ -98,34 +99,150 @@ function seedPlayers(extraAttending = 0) {
   return players
 }
 
-async function makePage(browser, { viewport, seed, hasTouch = false }) {
+function todayKey() {
+  const d = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function emptyQuarter() {
+  return { positions: {}, opponentScore: 0, stats: {}, playOverride: {} }
+}
+
+function seedToV2(seed) {
+  const roster = seed.map((p) => ({
+    id: p.id,
+    name: p.name,
+    guest: Boolean(p.guest || p.group === 'guest' || /^guest-\d+$/.test(p.id)),
+    hidden: false,
+  }))
+  const match = {
+    date: todayKey(),
+    opponent: '',
+    attendance: {},
+    quarters: [emptyQuarter(), emptyQuarter(), emptyQuarter(), emptyQuarter()],
+  }
+  let seq = 0
+  for (const p of seed) {
+    if (p.group === 'attending' || p.group === 'guest') {
+      seq += 1
+      match.attendance[p.id] = seq
+      if (p.pos) match.quarters[0].positions[p.id] = { ...p.pos }
+    }
+  }
+  return { roster, match }
+}
+
+function deepMerge(target, patch) {
+  const out = { ...target }
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (v === null) delete out[k]
+    else if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+      out[k] = deepMerge(out[k], v)
+    } else out[k] = v
+  }
+  return out
+}
+
+async function makePage(browser, { viewport, seed, hasTouch = false, legacyOnly = false, extraMatches = [] }) {
   const context = await browser.newContext({ viewport, hasTouch, isMobile: hasTouch })
   const page = await context.newPage()
-  const state = { puts: [], pageErrors: [], consoleErrors: [], updatedAt: 2000 }
+  const v2 = seedToV2(seed)
+  const store = {
+    roster: legacyOnly ? null : v2.roster,
+    rosterVersion: legacyOnly ? 0 : 1,
+    matches: new Map(),
+    mutationIds: new Set(),
+  }
+  if (!legacyOnly) store.matches.set(v2.match.date, { match: v2.match, version: 1 })
+  for (const m of extraMatches) store.matches.set(m.date, { match: m, version: 1 })
+  const state = { puts: [], patches: [], pageErrors: [], consoleErrors: [], updatedAt: 2000, store }
   page.on('pageerror', (e) => state.pageErrors.push(String(e)))
   page.on('console', (m) => {
     if (m.type() === 'error') state.consoleErrors.push(m.text())
   })
   page.on('dialog', (d) => d.accept())
-  await page.route(SYNC_URL, async (route) => {
+  await page.route(SYNC_PATTERN, async (route) => {
     const req = route.request()
-    if (req.method() === 'PUT') {
-      try {
-        state.puts.push(JSON.parse(req.postData() || '{}'))
-      } catch {
-        /* ignore */
+    const url = new URL(req.url())
+    const method = req.method()
+    const json = (body, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    let body = {}
+    try { body = JSON.parse(req.postData() || '{}') } catch { /* ignore */ }
+
+    if (url.pathname === '/state') {
+      if (method === 'PUT') {
+        state.puts.push(body)
+        state.updatedAt += 1
+        return json({ ok: true, updatedAt: state.updatedAt })
       }
-      state.updatedAt += 1
-      await route.fulfill({
-        contentType: 'application/json',
-        body: JSON.stringify({ ok: true, updatedAt: state.updatedAt }),
-      })
-    } else {
-      await route.fulfill({
-        contentType: 'application/json',
-        body: JSON.stringify({ players: seed, updatedAt: 1000 }),
-      })
+      return json({ players: seed, updatedAt: 1000 })
     }
+    if (url.pathname === '/v2/roster') {
+      if (method === 'GET') return json({ roster: store.roster, version: store.rosterVersion, updatedAt: 1000 })
+      if (method === 'PUT') {
+        if ((body.baseVersion || 0) !== store.rosterVersion) {
+          return json({ error: 'version conflict', version: store.rosterVersion, roster: store.roster }, 409)
+        }
+        store.roster = body.roster
+        store.rosterVersion += 1
+        return json({ ok: true, roster: store.roster, version: store.rosterVersion, updatedAt: Date.now() })
+      }
+    }
+    if (url.pathname === '/v2/matches') {
+      const year = url.searchParams.get('year') || ''
+      const matches = [...store.matches.values()]
+        .filter((e) => e.match.date.startsWith(`${year}-`))
+        .sort((a, b) => a.match.date.localeCompare(b.match.date))
+        .map((e) => ({ match: e.match, version: e.version, updatedAt: 1000 }))
+      return json({ matches })
+    }
+    const matchPath = url.pathname.match(/^\/v2\/match\/(\d{4}-\d{2}-\d{2})$/)
+    if (matchPath) {
+      const date = matchPath[1]
+      const entry = store.matches.get(date)
+      if (method === 'GET') {
+        return json(entry
+          ? { match: entry.match, version: entry.version, updatedAt: 1000 }
+          : { match: null, version: 0, updatedAt: 0 })
+      }
+      if (method === 'PUT') {
+        if ((body.baseVersion || 0) !== (entry?.version || 0)) {
+          return json({ error: 'version conflict', version: entry?.version || 0, match: entry?.match || null }, 409)
+        }
+        const next = { match: body.match, version: (entry?.version || 0) + 1 }
+        store.matches.set(date, next)
+        return json({ ok: true, match: next.match, version: next.version, updatedAt: Date.now() })
+      }
+      if (method === 'PATCH') {
+        state.patches.push({ date, ...body })
+        const cur = entry || {
+          match: { date, opponent: '', attendance: {}, quarters: [emptyQuarter(), emptyQuarter(), emptyQuarter(), emptyQuarter()] },
+          version: 0,
+        }
+        if (body.mutationId && store.mutationIds.has(body.mutationId)) {
+          return json({ ok: true, match: cur.match, version: cur.version, updatedAt: Date.now(), deduped: true })
+        }
+        if (body.mutationId) store.mutationIds.add(body.mutationId)
+        let match = body.patch ? deepMerge(cur.match, body.patch) : cur.match
+        for (const op of body.ops || []) {
+          const q = match.quarters[op.quarter]
+          if (op.type === 'stat') {
+            const st = { ...(q.stats[op.playerId] || { g: 0, a: 0 }) }
+            st[op.field] = Math.max(0, Math.min(99, (st[op.field] || 0) + op.delta))
+            if (st.g || st.a) q.stats[op.playerId] = st
+            else delete q.stats[op.playerId]
+          } else if (op.type === 'opponentScore') {
+            q.opponentScore = Math.max(0, Math.min(99, (q.opponentScore || 0) + op.delta))
+          }
+        }
+        const next = { match, version: cur.version + 1 }
+        store.matches.set(date, next)
+        return json({ ok: true, match: next.match, version: next.version, updatedAt: Date.now(), deduped: false })
+      }
+    }
+    return json({ error: 'Not Found' }, 404)
   })
   await page.goto(BASE_URL, { waitUntil: 'networkidle' })
   await page.waitForSelector('[data-zone="attending"] .token', { timeout: 10000 })
@@ -312,16 +429,24 @@ async function desktopTests(browser) {
   check('이름 변경', await page.locator('.roster-list li', { hasText: '바뀐이름' }).count() === 1)
   await page.locator('.roster-list li', { hasText: '바뀐이름' }).getByRole('button', { name: '삭제' }).click()
   await sleep(300)
-  check('말 삭제', await page.locator('.roster-list li', { hasText: '바뀐이름' }).count() === 0)
+  check('말 삭제 → 숨김 처리 + 복원 버튼', await page.locator('.hidden-list li', { hasText: '바뀐이름' }).count() === 1)
+  await page.locator('.hidden-list li', { hasText: '바뀐이름' }).getByRole('button', { name: '복원' }).click()
+  await sleep(300)
+  check('숨긴 선수 복원 → 불참 명단', await page.locator('[data-zone="absent"] .token', { hasText: '바뀐이름' }).count() === 1)
   await page.getByRole('button', { name: '닫기' }).click()
   await sleep(200)
 
   // ⋯ 메뉴 이미지 저장 (PNG 다운로드)
-  const downloadPromise = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
   await page.getByRole('button', { name: '더보기' }).click()
   await page.getByRole('menuitem', { name: /이미지 저장/ }).click()
+  await page.waitForSelector('.share-preview img', { timeout: 10000 })
+  check('⋯ 이미지 저장 → 공유 화면 미리보기', await exists(page, '.share-modal'))
+  const downloadPromise = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
+  await page.getByRole('button', { name: '결과 이미지 저장' }).click()
   const download = await downloadPromise
-  check('⋯ 이미지 저장 PNG 다운로드', Boolean(download && download.suggestedFilename().endsWith('.png')), download?.suggestedFilename() || 'no download')
+  check('결과 이미지 저장 PNG 다운로드', Boolean(download && download.suggestedFilename().endsWith('.png')), download?.suggestedFilename() || 'no download')
+  await page.getByRole('button', { name: '닫기' }).click()
+  await sleep(200)
 
   // 필드 비우기
   check('필드 비우기 준비: 필드에 말 있음', (await page.locator('.pitch .token-on-pitch').count()) > 0)
@@ -425,14 +550,18 @@ async function legacyTests(browser) {
   const { context, page, state } = await makePage(browser, {
     viewport: { width: 1280, height: 900 },
     seed: legacy,
+    legacyOnly: true,
   })
   check("예전 group:'guest' → 참석 + 용병 표시", await exists(page, zoneToken('attending', 'old1')) &&
     (await page.locator(zoneToken('attending', 'old1')).getAttribute('data-guest')) === 'true')
   check('예전 불참 좌표 정리 (작전판에 없음)', await exists(page, zoneToken('absent', 'old2')) && !(await exists(page, pitchToken('old2'))))
   check('예전 상대진영(y<50) 말 하프라인 안쪽 정리', await exists(page, pitchToken('old3')))
   await sleep(600)
-  const normalizedPut = state.puts.find((p) => p.players?.some((x) => x.id === 'old1' && x.group === 'attending' && x.guest === true))
-  check('정규화 결과 서버 반영 PUT', Boolean(normalizedPut))
+  const migratedRoster = state.store.roster?.find((x) => x.id === 'old1')
+  const migratedMatch = [...state.store.matches.values()][0]?.match
+  check('마이그레이션: 명단+오늘 경기 생성 (용병 변환·참석 순서)',
+    Boolean(migratedRoster?.guest === true && migratedMatch?.attendance?.old1 >= 1),
+    JSON.stringify({ migratedRoster, attendance: migratedMatch?.attendance }))
   check('예전 데이터: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()
 }
@@ -523,9 +652,11 @@ async function brandAndShareTests(browser) {
   check('공유 썸네일 이미지 로드 1200x630', ogLoaded?.w === 1200 && ogLoaded?.h === 630, JSON.stringify(ogLoaded))
 
   // 5) 이미지 저장 PNG 머리말에 로고(빨간 링)가 들어가는지
-  const dlPromise = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
   await page.getByRole('button', { name: '더보기' }).click()
   await page.getByRole('menuitem', { name: /이미지 저장/ }).click()
+  await page.waitForSelector('.share-preview img', { timeout: 10000 })
+  const dlPromise = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
+  await page.getByRole('button', { name: '결과 이미지 저장' }).click()
   const dl = await dlPromise
   if (dl) {
     const file = `/tmp/tboard-branded-${Date.now()}.png`
@@ -564,13 +695,24 @@ async function syncRetryTests(browser) {
   const page = await context.newPage()
   const state = { puts: 0, ok: 0, errors: [] }
   page.on('pageerror', (e) => state.errors.push(String(e)))
-  await page.route(SYNC_URL, async (route) => {
-    if (route.request().method() === 'PUT') {
+  await page.route(SYNC_PATTERN, async (route) => {
+    if (route.request().method() === 'PUT' && route.request().url().endsWith('/state')) {
       state.puts += 1
       // 처음 두 번은 실패 → 그 뒤 성공 (재시도가 실제로 도는지 확인)
       if (state.puts <= 2) return route.fulfill({ status: 500, body: '{}' })
       state.ok += 1
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, updatedAt: Date.now() }) })
+    }
+    const url = new URL(route.request().url())
+    if (url.pathname === '/v2/roster') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ roster: seedPlayers().map((p) => ({ id: p.id, name: p.name, guest: p.guest, hidden: false })), version: 1, updatedAt: 1000 }) })
+    }
+    if (url.pathname.startsWith('/v2/match/')) {
+      if (route.request().method() === 'PATCH') {
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, match: null, version: 2, updatedAt: Date.now(), deduped: false }) })
+      }
+      const v2 = seedToV2(seedPlayers())
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ match: v2.match, version: 1, updatedAt: 1000 }) })
     }
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ players: seedPlayers(), updatedAt: 1000 }) })
   })
@@ -579,13 +721,282 @@ async function syncRetryTests(browser) {
 
   await dragTo(page, zoneToken('attending', 'a1'), await zoneCenter(page, 'absent'))
   await sleep(600)
-  const errBadge = await page.locator('.sync-badge').count()
+  const errBadge = await page.locator('.sync-badge[data-sync="error"]').count()
   check('저장 실패 시 오류 배지', errBadge > 0, `badge=${errBadge}`)
   await sleep(6000)
-  const badgeAfter = await page.locator('.sync-badge').count()
-  check('자동 재시도로 저장 성공 → 배지 사라짐', badgeAfter === 0 && state.ok > 0, `badge=${badgeAfter} puts=${state.puts} ok=${state.ok}`)
+  const badgeAfter = await page.locator('.sync-badge[data-sync="synced"]').count()
+  check('자동 재시도로 저장 성공 → 동기화 배지', badgeAfter === 1 && state.ok > 0, `badge=${badgeAfter} puts=${state.puts} ok=${state.ok}`)
   check('재시도 중에도 화면 조작 유지', await exists(page, zoneToken('absent', 'a1')))
   check('재시도: 페이지 에러 없음', state.errors.length === 0, state.errors.join(' | '))
+  await context.close()
+}
+
+
+async function recordTests(browser) {
+  console.log('\n== 경기 기록 (쿼터·골/어시·통계) ==')
+  const pastDate = `${todayKey().slice(0, 4)}-01-04`
+  const pastMatch = {
+    date: pastDate,
+    opponent: '과거상대',
+    attendance: { a1: 1, a2: 2 },
+    quarters: [
+      { positions: { a1: { x: 50, y: 75 } }, opponentScore: 1, stats: { a1: { g: 2, a: 1 } }, playOverride: {} },
+      emptyQuarter(), emptyQuarter(), emptyQuarter(),
+    ],
+  }
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+    extraMatches: [pastMatch],
+  })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+
+  check('상단 1줄: 날짜·상대·쿼터 칩·합계', await exists(page, '.match-strip .match-date')
+    && await exists(page, '.match-strip .match-opp')
+    && (await page.locator('.quarter-chip').count()) === 4
+    && await exists(page, '.match-total'))
+  const zoneLabels = await page.$$eval('.zone-labels span', (els) => els.map((e) => e.textContent))
+  check('운동장 공격/미드/수비 연한 표시', JSON.stringify(zoneLabels) === JSON.stringify(['공격', '미드', '수비']), zoneLabels.join(','))
+  check('불참 아래 기록 영역', await exists(page, '.bench .record-panel .record-table'))
+
+  // 출석 순서 배지: 불참 → 참석으로 옮기면 다음 번호
+  await dragTo(page, zoneToken('absent', 'abs1'), await zoneCenter(page, 'attending'))
+  const abs1Order = await page.locator(zoneToken('attending', 'abs1')).getAttribute('data-order')
+  check('출석 순서 배지 (새 참석자 다음 번호)', abs1Order === '7', `order=${abs1Order}`)
+
+  // 상대팀 이름 (잘림 없이 입력·반영)
+  await page.getByLabel('상대팀 이름').fill('테스트상대팀')
+  await page.getByLabel('상대팀 이름').blur()
+  await sleep(300)
+  check('상대팀 이름 반영', (await page.locator('.record-table tbody th').nth(1).innerText()).includes('테스트상대팀'))
+
+  // 골/어시: 우리 점수 자동 연동 (자책 포함)
+  const rowA1 = page.locator('.record-table.players tbody tr', { hasText: '가선수' })
+  await rowA1.getByRole('button', { name: '가선수 골 더하기' }).click()
+  await rowA1.getByRole('button', { name: '가선수 골 더하기' }).click()
+  await rowA1.getByRole('button', { name: '가선수 어시 더하기' }).click()
+  await page.getByRole('button', { name: '자책/미기록 골 더하기' }).click()
+  await page.getByRole('button', { name: '상대 점수 더하기' }).click()
+  await sleep(400)
+  const chip1 = await page.locator('.quarter-chip').first().innerText()
+  check('골 합계 = 우리 점수 자동 연동 (자책 포함 3:1)', chip1.includes('3:1'), chip1)
+  const statOps = state.patches.flatMap((p) => p.ops || []).filter((o) => o.type === 'stat')
+  check('골/어시는 증감 연산으로 전송', statOps.length >= 4 && statOps.every((o) => o.delta === 1), JSON.stringify(statOps))
+
+  // 출전: 배치 선수와 교체 선수 둘 다 0.5 지정 가능
+  const rowPitch = page.locator('.record-table.players tbody tr', { hasText: '필드맨' })
+  await rowPitch.locator('.play-btn').click()
+  await sleep(250)
+  check('교체 나간 선수 출전 0.5', (await rowPitch.locator('.play-btn').innerText()).includes('0.5'))
+  await rowA1.locator('.play-btn').click()
+  await sleep(250)
+  check('교체 들어온 선수 출전 0.5', (await rowA1.locator('.play-btn').innerText()).includes('0.5'))
+  check('교체 0.5 안내 문구', (await page.locator('.record-panel').innerText()).includes('둘 다 0.5'))
+
+  // 쿼터 전환: 배치 세트 분리
+  await page.locator('.quarter-chip').nth(1).click()
+  await sleep(250)
+  check('2Q 전환: 1Q 배치 안 보임', !(await exists(page, pitchToken('pitch1'))))
+  await dragTo(page, zoneToken('attending', 'a2'), await pitchPoint(page, 45, 55))
+  check('2Q 배치', await exists(page, pitchToken('a2')))
+  await page.locator('.quarter-chip').first().click()
+  await sleep(250)
+  check('1Q 복귀: 1Q 배치 유지, 2Q 배치 분리', (await exists(page, pitchToken('pitch1'))) && !(await exists(page, pitchToken('a2'))))
+
+  // 이전 쿼터 복사 (3Q ← 2Q)
+  await page.locator('.quarter-chip').nth(2).click()
+  await sleep(200)
+  await page.getByRole('button', { name: '더보기' }).click()
+  await page.getByRole('menuitem', { name: /이전 쿼터 복사/ }).click()
+  await sleep(350)
+  check('이전 쿼터 복사', await exists(page, pitchToken('a2')))
+
+  // 날짜 분리
+  const today = await page.locator('.match-date').inputValue()
+  const otherDate = `${today.slice(0, 4)}-02-02`
+  await page.locator('.match-date').fill(otherDate)
+  await sleep(600)
+  check('날짜 변경: 빈 경기 열림', (await page.locator('.record-empty').count()) === 1)
+  await page.locator('.match-date').fill(today)
+  await sleep(600)
+  check('날짜 복귀: 기록 유지', (await page.locator('.quarter-chip').first().innerText()).includes('3:1'))
+
+  // 쉼표 여러 명 추가 + 빈 입력 피드백
+  await page.getByRole('button', { name: /말 추가/ }).click()
+  await page.getByLabel('추가할 선수 이름').fill('콤마일, 콤마둘')
+  await page.getByRole('button', { name: '추가', exact: true }).click()
+  await sleep(350)
+  check('쉼표 여러 명 추가', (await page.locator('[data-zone="attending"] .token', { hasText: '콤마일' }).count()) === 1
+    && (await page.locator('[data-zone="attending"] .token', { hasText: '콤마둘' }).count()) === 1)
+  await page.getByRole('button', { name: '추가', exact: true }).click()
+  await sleep(250)
+  check('빈 이름 추가 피드백 토스트', (await toastText(page)).includes('이름을 입력'))
+  await page.getByRole('button', { name: '닫기' }).click()
+  await sleep(200)
+
+  // 공유 화면: 현재 쿼터 토글 + 결과 글 복사
+  await page.getByRole('button', { name: '더보기' }).click()
+  await page.getByRole('menuitem', { name: /이미지 저장/ }).click()
+  await page.waitForSelector('.share-preview img', { timeout: 10000 })
+  await page.getByLabel(/현재 쿼터/).check()
+  await sleep(600)
+  check('공유 화면 현재 쿼터 토글', await exists(page, '.share-preview img'))
+  await page.getByRole('button', { name: '결과 글 복사' }).click()
+  await sleep(300)
+  const copied = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '')
+  check('결과 글 복사 (점수·쿼터 포함)', copied.includes('3 : 1') && copied.includes('1Q 3:1'), copied.slice(0, 80))
+  await page.getByRole('button', { name: '닫기' }).click()
+  await sleep(200)
+
+  // 시즌 통계 + CSV
+  await page.getByRole('button', { name: '더보기' }).click()
+  await page.getByRole('menuitem', { name: /시즌 통계/ }).click()
+  await page.waitForSelector('.stats-modal .record-table', { timeout: 10000 })
+  const statsText = await page.locator('.stats-modal').innerText()
+  check('시즌 통계 집계 (과거+오늘 골 합산)', statsText.includes('가선수') && statsText.includes('과거상대'), statsText.slice(0, 120))
+  const csvPromise = page.waitForEvent('download', { timeout: 10000 }).catch(() => null)
+  await page.getByRole('button', { name: 'CSV 내보내기' }).click()
+  const csvDl = await csvPromise
+  let csvOk = false
+  if (csvDl) {
+    const file = `/tmp/tboard-season-${Date.now()}.csv`
+    await csvDl.saveAs(file)
+    const buf = fs.readFileSync(file)
+    csvOk = buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf && buf.toString('utf8').includes('가선수')
+  }
+  check('CSV 내보내기 (BOM + 한글)', csvOk)
+  // 경기 목록 클릭 → 그 경기 열기
+  await page.locator('.match-list button', { hasText: pastDate }).click()
+  await sleep(600)
+  check('시즌 통계 경기 목록에서 경기 열기', (await page.locator('.match-date').inputValue()) === pastDate)
+  await page.locator('.match-date').fill(today)
+  await sleep(600)
+
+  // 이 경기 초기화 + 되돌리기
+  await page.getByRole('button', { name: '더보기' }).click()
+  await page.getByRole('menuitem', { name: /이 경기 초기화/ }).click()
+  await sleep(400)
+  check('이 경기 초기화', (await page.locator('.record-empty').count()) === 1)
+  await page.getByRole('button', { name: '되돌리기' }).click()
+  await sleep(400)
+  check('경기 초기화 되돌리기 복구', (await page.locator('.quarter-chip').first().innerText()).includes('3:1'))
+
+  check('기록: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+
+  // 이전 쿼터 비었을 때 복사해도 현재 배치 유지
+  const fresh = await makePage(browser, { viewport: { width: 1280, height: 900 }, seed: seedPlayers() })
+  await fresh.page.locator('.quarter-chip').nth(1).click()
+  await sleep(200)
+  // 1Q에는 pitch1 배치가 있으므로, 3Q에서 2Q(빈 배치) 복사를 시도한다
+  await fresh.page.locator('.quarter-chip').nth(2).click()
+  await sleep(200)
+  await dragTo(fresh.page, zoneToken('attending', 'a1'), await pitchPoint(fresh.page, 40, 55))
+  await fresh.page.getByRole('button', { name: '더보기' }).click()
+  await fresh.page.getByRole('menuitem', { name: /이전 쿼터 복사/ }).click()
+  await sleep(350)
+  check('이전 쿼터 비었을 때 복사해도 현재 배치 유지',
+    (await exists(fresh.page, pitchToken('a1'))) && (await toastText(fresh.page)).includes('이전 쿼터 배치가 없어요'))
+  await fresh.context.close()
+}
+
+async function mobileScrollTests(browser) {
+  console.log('\n== 모바일 스크롤 충돌 (390x844) ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 390, height: 844 },
+    seed: seedPlayers(16),
+    hasTouch: true,
+  })
+
+  const layout = await page.evaluate(() => {
+    const box = (sel) => {
+      const r = document.querySelector(sel).getBoundingClientRect()
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }
+    }
+    const bar = box('.topbar')
+    const buttons = [...document.querySelectorAll('.actions .action-btn')].map((el) => {
+      const r = el.getBoundingClientRect()
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }
+    })
+    return {
+      vh: window.innerHeight,
+      vw: window.innerWidth,
+      bar,
+      buttons,
+      pitch: box('.pitch'),
+      strip: box('.match-strip'),
+      attending: box('[data-zone="attending"]'),
+      absent: box('[data-zone="absent"]'),
+      importLabel: document.querySelector('[data-testid="import-open"]').innerText.replace(/\s+/g, ' ').trim(),
+      importLabelVisible: (() => {
+        const el = document.querySelector('.btn-label-import')
+        return el && getComputedStyle(el).display !== 'none'
+      })(),
+    }
+  })
+  check('모바일 첫 화면: 작전판+상단1줄+참석/불참 스크롤 없이 보임',
+    layout.strip.bottom <= layout.vh && layout.pitch.bottom <= layout.vh
+      && layout.attending.bottom <= layout.vh && layout.absent.bottom <= layout.vh + 1,
+    JSON.stringify(layout))
+  check('모바일 topbar 한 줄 (버튼 접힘 없음)',
+    layout.buttons.every((b) => b.top >= layout.bar.top - 1 && b.bottom <= layout.bar.bottom + 1 && b.right <= layout.vw + 1)
+      && layout.bar.height < 64,
+    JSON.stringify(layout.bar))
+  check('모바일 명단 업로드 전체 라벨 한 줄 표시',
+    layout.importLabelVisible && layout.importLabel.includes('명단 업로드'), layout.importLabel)
+
+  const touchActions = await page.evaluate(() => ({
+    pitch: getComputedStyle(document.querySelector('.pitch')).touchAction,
+    benchToken: getComputedStyle(document.querySelector('[data-zone="attending"] .token')).touchAction,
+    record: getComputedStyle(document.querySelector('.record-panel')).touchAction,
+  }))
+  check('touch-action 분리 (작전판 none · 캐러셀 pan-x · 기록 pan-y)',
+    touchActions.pitch === 'none' && touchActions.benchToken === 'pan-x' && touchActions.record === 'pan-y',
+    JSON.stringify(touchActions))
+
+  // 기록 영역에서 세로 터치 스크롤: 벤치가 스크롤되고 말은 끌려오지 않는다
+  const benchBox = await page.locator('.bench').boundingBox()
+  const cdp = await context.newCDPSession(page)
+  const swipe = async (x, y1, y2) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y1, id: 1 }] })
+    for (let i = 1; i <= 10; i += 1) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x, y: y1 + ((y2 - y1) * i) / 10, id: 1 }],
+      })
+      await sleep(30)
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await sleep(400)
+  }
+  const scrollBefore = await page.locator('.bench').evaluate((el) => el.scrollTop)
+  await swipe(195, benchBox.y + benchBox.height - 30, benchBox.y + 60)
+  const scrollAfter = await page.locator('.bench').evaluate((el) => el.scrollTop)
+  check('기록 영역 세로 터치 스크롤', scrollAfter > scrollBefore + 40, `before=${scrollBefore} after=${scrollAfter}`)
+  check('스크롤 중 말 드래그 없음', (await page.locator('.token-dragging').count()) === 0
+    && await exists(page, zoneToken('attending', 'a1')))
+
+  // 스크롤 후 캐러셀 가로 스크롤 + 말 드래그 정상
+  await page.locator('.bench').evaluate((el) => { el.scrollTop = 0 })
+  await sleep(250)
+  const grid = page.locator('[data-zone="attending"] .token-grid')
+  await grid.evaluate((el) => { el.scrollLeft = 0 })
+  const t = await center(page, zoneToken('attending', 'g2'))
+  await page.mouse.move(t.x, t.y)
+  await page.mouse.down()
+  for (let i = 1; i <= 10; i += 1) {
+    await page.mouse.move(t.x - i * 10, t.y)
+    await sleep(40)
+  }
+  const carouselScroll = await grid.evaluate((el) => el.scrollLeft)
+  await page.mouse.up()
+  await sleep(250)
+  check('스크롤 후 캐러셀 가로 스크롤 정상', carouselScroll > 50, `scrollLeft=${carouselScroll}`)
+  await grid.evaluate((el) => { el.scrollLeft = 0 })
+  await sleep(200)
+  await dragTo(page, zoneToken('attending', 'a1'), await pitchPoint(page, 30, 55))
+  check('스크롤 후 말 드래그 정상 (참석 → 작전판)', await exists(page, pitchToken('a1')))
+  check('모바일 스크롤: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()
 }
 
@@ -600,6 +1011,8 @@ try {
   if (run('legacy')) await legacyTests(browser)
   if (run('brand')) await brandAndShareTests(browser)
   if (run('sync')) await syncRetryTests(browser)
+  if (run('record')) await recordTests(browser)
+  if (run('scroll')) await mobileScrollTests(browser)
   if (run('import')) await rosterImportTests(browser, {
     check,
     makePage,

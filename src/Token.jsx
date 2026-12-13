@@ -8,6 +8,7 @@ export default function Token({
   floating = false,
   landed = false,
   source = 'bench',
+  order = null,
   style,
   className = '',
 }) {
@@ -25,6 +26,8 @@ export default function Token({
       data-player-id={player.id}
       data-group={player.group}
       data-guest={isGuestPlayer(player) ? 'true' : 'false'}
+      data-order={order || undefined}
+      aria-label={order ? `${player.name} 출석 ${order}번` : player.name}
       onPointerDown={onPointerDown ? (e) => onPointerDown(e, player, source) : undefined}
     >
       <span className="token-name">{player.name}</span>

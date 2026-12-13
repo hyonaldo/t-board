@@ -1440,3 +1440,293 @@ body,
   .action-btn.import,
   .action-btn.add { padding: 7px 9px; font-weight: 700; }
 }
+
+/* ---------------- 경기 상단 1줄 / 기록 영역 ---------------- */
+.match-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: min(100%, calc((100cqh - 96px) * 680 / 540));
+  min-height: 38px;
+  padding: 4px 8px;
+  border-radius: 12px;
+  background: rgba(17, 24, 33, 0.78);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.match-date,
+.match-opp {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: #eef3f8;
+  font: inherit;
+  font-weight: 600;
+  padding: 5px 7px;
+  min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  color-scheme: dark;
+}
+.match-date { width: 132px; flex: 0 1 auto; }
+.match-opp { width: 104px; flex: 0 1 auto; }
+.match-vs { color: var(--muted); font-weight: 700; }
+.quarter-chips { display: flex; gap: 4px; margin-left: auto; }
+.quarter-chip {
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.05);
+  color: #c9d6e4;
+  border-radius: 999px;
+  padding: 5px 9px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.quarter-chip.on {
+  background: rgba(47, 111, 240, 0.32);
+  border-color: rgba(122, 167, 255, 0.85);
+  color: #fff;
+}
+.match-total { color: var(--muted); }
+.match-total strong { color: #fff; font-size: 14px; }
+.pitch-area .pitch-frame {
+  width: min(100%, calc((100cqh - 96px) * 680 / 540));
+}
+
+/* 공격/미드/수비 연한 표시 (표시만, 드래그 간섭 없음) */
+.zone-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.zone-labels span {
+  position: absolute;
+  left: 10px;
+  transform: translateY(-50%);
+  font-size: clamp(10px, 1.6vmin, 13px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.42);
+}
+.zone-labels span:nth-child(1) { top: 16.66%; }
+.zone-labels span:nth-child(2) { top: 50%; }
+.zone-labels span:nth-child(3) { top: 83.33%; }
+.zone-labels::before,
+.zone-labels::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1.5px dashed rgba(255, 255, 255, 0.26);
+}
+.zone-labels::before { top: 33.33%; }
+.zone-labels::after { top: 66.66%; }
+
+/* 출석 순서 배지 (말 모서리, 텍스트 내용에는 안 들어감) */
+.token { position: relative; }
+.token-on-pitch { position: absolute; }
+.token[data-order]::after {
+  content: attr(data-order);
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #1e3a8a;
+  border: 1.5px solid rgba(30, 58, 138, 0.55);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 2;
+}
+.token-dragging { position: fixed; }
+
+.record-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--panel-soft);
+  border: 1px solid var(--line);
+  touch-action: pan-y;
+}
+.record-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.record-head h2 { font-size: 13px; font-weight: 800; }
+.record-sub { font-size: 12.5px; font-weight: 700; margin-top: 4px; }
+.record-note { font-size: 11px; line-height: 1.45; color: var(--muted); }
+.record-empty { font-size: 12px; color: var(--muted); padding: 6px 2px; }
+.record-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.record-table th,
+.record-table td {
+  padding: 5px 4px;
+  text-align: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.record-table thead th { color: var(--muted); font-size: 11px; }
+.record-table tbody th {
+  text-align: left;
+  font-weight: 600;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.record-table .cur { background: rgba(47, 111, 240, 0.16); }
+.record-table .sum { font-weight: 800; color: #fff; }
+.att-order {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(248, 250, 252, 0.92);
+  color: #1e3a8a;
+  font-size: 10px;
+  font-weight: 800;
+  margin-right: 2px;
+}
+.stat-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.stat-ctrl strong { min-width: 14px; }
+.stat-btn,
+.play-btn {
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2ecf7;
+  border-radius: 7px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.stat-btn { width: 24px; height: 24px; line-height: 1; }
+.play-btn { padding: 3px 8px; }
+.stat-btn:active, .play-btn:active { background: rgba(47, 111, 240, 0.35); }
+.opp-score-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #c9d6e4;
+}
+
+/* 공유 / 시즌 통계 */
+.share-modal, .stats-modal { width: min(640px, 100%); overflow-y: auto; }
+.share-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.share-toggle input { accent-color: var(--accent); width: 16px; height: 16px; }
+.share-preview {
+  display: grid;
+  place-items: center;
+  min-height: 180px;
+  max-height: 52dvh;
+  overflow: auto;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.share-preview img { max-width: 100%; height: auto; display: block; }
+.share-actions { display: flex; gap: 8px; align-items: center; }
+.share-actions .add-btn { flex: 1; padding: 12px 16px; }
+.stats-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.stats-controls select {
+  margin-left: 7px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #eef3f8;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  color-scheme: dark;
+}
+.match-list { list-style: none; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+.match-list button {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: #dbe7f3;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.match-list button:hover { background: rgba(255, 255, 255, 0.09); }
+.hidden-list { max-height: 180px; }
+
+@media (max-width: 860px) {
+  /* 명단 업로드 라벨은 모바일에서도 전체 표시 (한 줄 유지 확인 후 적용) */
+  .btn-label.btn-label-import { display: inline; }
+  .btn-label-import-short { display: none; }
+  .match-strip {
+    width: 100%;
+    min-height: 36px;
+    padding: 3px 6px;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .match-date { width: 118px; padding: 4px 5px; }
+  .match-opp { width: 72px; padding: 4px 5px; }
+  .quarter-chip { padding: 4px 6px; }
+  .match-total { display: none; }
+  .pitch-area { justify-content: flex-start; }
+  .pitch-area .pitch-frame {
+    width: min(100%, calc((100cqh - 52px) * 680 / 540));
+  }
+  /* 기록 영역 세로 스크롤은 벤치 컨테이너가 맡고, 말 드래그와 충돌하지 않게 분리 */
+  .bench {
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+  .record-panel { touch-action: pan-y; }
+  .record-table tbody th { max-width: 92px; }
+}
+@media (max-width: 374px) {
+  /* 아주 좁으면 상단 바가 접히지 않게 짧은 라벨로 되돌린다 */
+  .btn-label.btn-label-import { display: none; }
+  .btn-label-import-short { display: inline; }
+  .match-date { width: 108px; }
+  .match-opp { width: 58px; }
+}

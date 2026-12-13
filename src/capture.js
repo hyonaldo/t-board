@@ -1,4 +1,5 @@
 import { GROUP, isGuestPlayer, posYToScreenY } from './board'
+import { OWN_GOAL_ID, attendanceOrder, matchScore, playerTotals, quarterScore } from './record'
 
 const TOKEN_COLORS = {
   [GROUP.ATTENDING]: ['#5b9bf8', '#1d4ed8', '#ffffff'],
@@ -43,8 +44,42 @@ function loadLogo() {
   return logoPromise
 }
 
-// 현재 작전판을 PNG 이미지로 만들어 내려받는다.
-export async function saveBoardImage(pitchEl, players) {
+export function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
+// 공격/미드/수비 연한 표시 (감독 지시 시 자기 라인 인지용, 표시만)
+export function drawZoneLabels(ctx, x, y, w, h) {
+  ctx.save()
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)'
+  ctx.lineWidth = 1.5
+  ctx.setLineDash([7, 7])
+  for (const f of [1 / 3, 2 / 3]) {
+    ctx.beginPath()
+    ctx.moveTo(x, y + h * f)
+    ctx.lineTo(x + w, y + h * f)
+    ctx.stroke()
+  }
+  ctx.setLineDash([])
+  ctx.fillStyle = 'rgba(255,255,255,0.45)'
+  ctx.font = `700 ${Math.max(11, Math.round(w * 0.022))}px -apple-system, "Apple SD Gothic Neo", sans-serif`
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ;['공격', '미드', '수비'].forEach((label, i) => {
+    ctx.fillText(label, x + 10, y + h * (i / 3 + 1 / 6))
+  })
+  ctx.restore()
+}
+
+// 현재 작전판을 PNG blob으로 만든다.
+export async function buildBoardImageBlob(pitchEl, players) {
   if (!pitchEl) throw new Error('작전판을 찾을 수 없습니다')
 
   const rect = pitchEl.getBoundingClientRect()
@@ -114,6 +149,8 @@ export async function saveBoardImage(pitchEl, players) {
       ctx.fillRect(i * bandW, top, bandW + 0.5, H)
     }
   }
+
+  drawZoneLabels(ctx, 0, top, W, H)
 
   // 라인(SVG) 그리기
   const svg = pitchEl.querySelector('svg.pitch-lines')
@@ -189,17 +226,179 @@ export async function saveBoardImage(pitchEl, players) {
   ctx.textAlign = 'left'
   ctx.restore()
 
-  const blob = await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('blob failed'))), 'image/png')
   })
+}
 
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `T축구-작전판-${stamp()}.png`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000)
+export async function saveBoardImage(pitchEl, players) {
+  const blob = await buildBoardImageBlob(pitchEl, players)
+  downloadBlob(blob, `T축구-작전판-${stamp()}.png`)
   return blob
+}
+
+function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
+  const nameOf = new Map(roster.map((r) => [r.id, r]))
+  ctx.save()
+  roundRect(ctx, x, y, w, h, 14)
+  ctx.clip()
+  ctx.fillStyle = '#1f7a3f'
+  ctx.fillRect(x, y, w, h)
+  const bands = 9
+  for (let i = 0; i < bands; i += 1) {
+    if (i % 2 === 1) {
+      ctx.fillStyle = '#238446'
+      ctx.fillRect(x + (w / bands) * i, y, w / bands + 1, h)
+    }
+  }
+  drawZoneLabels(ctx, x, y, w, h)
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)'
+  ctx.lineWidth = 2
+  ctx.strokeRect(x + 8, y + 8, w - 16, h - 16)
+  // 페널티 박스 (아래쪽 우리 골대)
+  ctx.strokeRect(x + w * 0.22, y + h * 0.68, w * 0.56, h * 0.3)
+  ctx.strokeRect(x + w * 0.37, y + h * 0.86, w * 0.26, h * 0.12)
+  const positions = match.quarters[quarter].positions
+  for (const [id, pos] of Object.entries(positions)) {
+    const r = nameOf.get(id)
+    if (!r) continue
+    const cx = x + (pos.x / 100) * w
+    const cy = y + (posYToScreenY(pos.y) / 100) * h
+    const radius = Math.max(20, w * 0.062)
+    const [light, dark, textColor] = TOKEN_COLORS[r.guest ? 'guest' : GROUP.ATTENDING]
+    const grad = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.15, cx, cy, radius)
+    grad.addColorStop(0, light)
+    grad.addColorStop(1, dark)
+    ctx.beginPath()
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2)
+    ctx.fillStyle = grad
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)'
+    ctx.lineWidth = 2
+    ctx.stroke()
+    ctx.fillStyle = textColor
+    ctx.font = `700 ${Math.max(11, radius * 0.52)}px -apple-system, "Apple SD Gothic Neo", sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(r.name, cx, cy + 0.5)
+  }
+  ctx.restore()
+}
+
+// 4쿼터 미니 작전판 + 결과표 + 골/어시 공유 그림
+export async function buildShareImageBlob(match, roster) {
+  const W = 1080
+  const gap = 24
+  const cellW = (W - gap * 3) / 2
+  const pitchH = Math.round(cellW * 0.79)
+  const cellH = pitchH + 52
+  const scorers = attendanceOrder(match)
+    .map((id) => ({ name: roster.find((r) => r.id === id)?.name || id, ...playerTotals(match, id) }))
+    .filter((r) => r.g || r.a)
+  const own = playerTotals(match, OWN_GOAL_ID).g
+  const scorerRows = Math.ceil((scorers.length + (own ? 1 : 0)) / 2)
+  const H = 170 + cellH * 2 + gap + 40 + 58 * 4 + (scorerRows ? 70 + scorerRows * 52 : 30) + 30
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('canvas unavailable')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, W, H)
+  ctx.fillStyle = '#14201a'
+  ctx.fillRect(0, 0, W, 150)
+  const logo = await loadLogo()
+  let textX = 32
+  if (logo) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(32 + 45, 75, 45, 0, Math.PI * 2)
+    ctx.clip()
+    ctx.drawImage(logo, 32, 30, 90, 90)
+    ctx.restore()
+    textX = 142
+  }
+  const total = matchScore(match)
+  const result = total.us > total.them ? '승' : total.us < total.them ? '패' : '무'
+  ctx.fillStyle = '#ffffff'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'alphabetic'
+  ctx.font = '800 46px -apple-system, "Apple SD Gothic Neo", sans-serif'
+  ctx.fillText(`${match.date.replace(/-/g, '.')} 경기결과`, textX, 68)
+  ctx.font = '700 30px -apple-system, "Apple SD Gothic Neo", sans-serif'
+  ctx.fillText(`vs ${match.opponent || '상대팀'}   ${total.us} : ${total.them}  ${result}`, textX, 118)
+  ctx.textAlign = 'right'
+  ctx.font = '600 24px -apple-system, "Apple SD Gothic Neo", sans-serif'
+  ctx.fillText(`출석 ${Object.keys(match.attendance).length}명`, W - 32, 118)
+
+  match.quarters.forEach((_, i) => {
+    const x = gap + (i % 2) * (cellW + gap)
+    const y = 170 + Math.floor(i / 2) * (cellH + gap)
+    const s = quarterScore(match, i)
+    ctx.fillStyle = '#14201a'
+    ctx.textAlign = 'left'
+    ctx.font = '800 30px -apple-system, "Apple SD Gothic Neo", sans-serif'
+    ctx.fillText(`${i + 1}쿼터`, x, y + 34)
+    ctx.textAlign = 'right'
+    ctx.fillText(`${s.us} : ${s.them}`, x + cellW, y + 34)
+    drawMiniPitch(ctx, x, y + 48, cellW, pitchH, match, roster, i)
+  })
+
+  let y = 170 + cellH * 2 + gap + 10
+  ctx.fillStyle = '#14201a'
+  ctx.textAlign = 'left'
+  ctx.font = '800 30px -apple-system, "Apple SD Gothic Neo", sans-serif'
+  ctx.fillText('쿼터별 경기결과', gap, y + 30)
+  y += 46
+  const rows = [
+    ['구분', '1Q', '2Q', '3Q', '4Q', '합계'],
+    ['우리', ...match.quarters.map((_, i) => quarterScore(match, i).us), total.us],
+    [match.opponent || '상대', ...match.quarters.map((_, i) => quarterScore(match, i).them), total.them],
+    ['결과', ...match.quarters.map((_, i) => {
+      const s = quarterScore(match, i)
+      return s.us > s.them ? '승' : s.us < s.them ? '패' : '무'
+    }), result],
+  ]
+  const colW = [(W - gap * 2) * 0.28, ...Array(5).fill(((W - gap * 2) * 0.72) / 5)]
+  rows.forEach((row, ri) => {
+    const ry = y + ri * 58
+    ctx.fillStyle = ri === 0 ? '#1d7a3c' : ri % 2 ? '#f3f6f2' : '#ffffff'
+    ctx.fillRect(gap, ry, W - gap * 2, 58)
+    let cx = gap
+    row.forEach((v, ci) => {
+      ctx.fillStyle = ri === 0 ? '#ffffff' : '#14201a'
+      ctx.font = `${ri === 0 || ci === 0 ? 700 : 800} ${ci === 0 ? 24 : 28}px -apple-system, "Apple SD Gothic Neo", sans-serif`
+      ctx.textAlign = ci === 0 ? 'left' : 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(String(v), ci === 0 ? cx + 18 : cx + colW[ci] / 2, ry + 30)
+      cx += colW[ci]
+    })
+  })
+  ctx.strokeStyle = '#dfe6e0'
+  ctx.strokeRect(gap, y, W - gap * 2, 58 * 4)
+  y += 58 * 4 + 26
+  if (scorerRows) {
+    ctx.fillStyle = '#14201a'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'alphabetic'
+    ctx.font = '800 30px -apple-system, "Apple SD Gothic Neo", sans-serif'
+    ctx.fillText('골 · 어시 기록', gap, y + 30)
+    y += 48
+    const items = [...scorers.map((r) => `${r.name}  골 ${r.g} · 어시 ${r.a}`)]
+    if (own) items.push(`자책/미기록  골 ${own}`)
+    items.forEach((text, i) => {
+      const x = gap + (i % 2) * ((W - gap * 2) / 2)
+      const ry = y + Math.floor(i / 2) * 52
+      ctx.fillStyle = '#f3f6f2'
+      roundRect(ctx, x, ry, (W - gap * 2) / 2 - 10, 44, 9)
+      ctx.fill()
+      ctx.fillStyle = '#14201a'
+      ctx.font = '700 23px -apple-system, "Apple SD Gothic Neo", sans-serif'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(text, x + 16, ry + 23)
+    })
+  }
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('blob failed'))), 'image/png')
+  })
 }

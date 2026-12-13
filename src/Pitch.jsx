@@ -79,6 +79,7 @@ export default function Pitch({
   landedId,
   onPointerDown,
   onBackgroundPointerDown,
+  orderMap = {},
   children,
 }) {
   const onPitch = players.filter((p) => p.pos)
@@ -91,6 +92,12 @@ export default function Pitch({
       <div className="pitch" ref={pitchRef} onPointerDown={onBackgroundPointerDown}>
         <div className="pitch-turf" aria-hidden="true" />
         <PitchLines />
+
+        <div className="zone-labels" aria-hidden="true">
+          <span>공격</span>
+          <span>미드</span>
+          <span>수비</span>
+        </div>
 
         <div className="pitch-watermark" aria-hidden="true">
           우리 진영
@@ -109,6 +116,7 @@ export default function Pitch({
             player={p}
             className="token-on-pitch"
             source="pitch"
+            order={orderMap[p.id]}
             landed={landedId === p.id}
             ghost={dragPlayerId === p.id && dragMoved}
             style={{ left: `${p.pos.x}%`, top: `${posYToScreenY(p.pos.y)}%` }}
