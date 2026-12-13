@@ -249,6 +249,22 @@ export function playTotal(match, id) {
   return match.quarters.reduce((sum, _, i) => sum + playValue(match, i, id), 0)
 }
 
+// 선수 말 배지: 1~4쿼터 출전 총합 (예: 1Q 풀타임 + 3Q 교체 0.5 = 1.5).
+// 어느 쿼터 작전판을 봐도 같은 숫자가 붙는다. 0이면 배지를 숨긴다.
+export function badgeMap(match) {
+  const ids = new Set(Object.keys(match.attendance))
+  for (const q of match.quarters) {
+    for (const id of Object.keys(q.positions)) ids.add(id)
+    for (const id of Object.keys(q.playOverride)) ids.add(id)
+  }
+  const map = {}
+  for (const id of ids) {
+    const total = playTotal(match, id)
+    if (total > 0) map[id] = Number.isInteger(total) ? String(total) : total.toFixed(1)
+  }
+  return map
+}
+
 // 깊은 병합 패치 만들기: prev→next에서 바뀐 부분만, 삭제는 null
 export function diffPatch(prev, next) {
   if (JSON.stringify(prev) === JSON.stringify(next)) return undefined

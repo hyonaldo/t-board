@@ -216,6 +216,8 @@ async function makePage(browser, { viewport, seed, hasTouch = false, legacyOnly 
         return json({ ok: true, match: next.match, version: next.version, updatedAt: Date.now() })
       }
       if (method === 'PATCH') {
+        // 실제 Worker 계약: patch: null 은 보내지 않는다 (예전 400 버그 재발 방지)
+        if ('patch' in body && body.patch === null) return json({ error: 'patch must be an object' }, 400)
         state.patches.push({ date, ...body })
         const cur = entry || {
           match: { date, opponent: '', attendance: {}, quarters: [emptyQuarter(), emptyQuarter(), emptyQuarter(), emptyQuarter()] },
@@ -490,9 +492,9 @@ async function mobileTests(browser) {
   check('모바일 참석 캐러셀 가로 스크롤 가능', scrollable)
 
   const touchAction = await page.locator(zoneToken('attending', 'g1')).evaluate((el) => getComputedStyle(el).touchAction)
-  check('캐러셀 말 touch-action: pan-x (네이티브 가로 스크롤)', touchAction === 'pan-x', touchAction)
+  check('캐러셀 말 touch-action: none (앱이 가로 스크롤/세로 드래그 판정)', touchAction === 'none', touchAction)
 
-  // 천천히 가로 드래그 → 1:1 스크롤 (마우스 경로; 터치는 pan-x 네이티브가 담당)
+  // 천천히 가로 드래그 → 1:1 스크롤 (앱이 직접 scrollLeft 이동)
   await grid.evaluate((el) => { el.scrollLeft = 0 })
   const t = await center(page, zoneToken('attending', 'g2'))
   await page.mouse.move(t.x, t.y)
@@ -517,6 +519,24 @@ async function mobileTests(browser) {
   await sleep(300)
   const flickScroll = await grid.evaluate((el) => el.scrollLeft)
   check('캐러셀 빠른 플릭 스크롤', flickScroll > 60, `scrollLeft=${flickScroll}`)
+
+  // 터치로 확실히 가로로 끌면 캐러셀 스크롤 (말 드래그 아님)
+  await grid.evaluate((el) => { el.scrollLeft = 0 })
+  await sleep(150)
+  const tTouch = await center(page, zoneToken('attending', 'g2'))
+  const cdpMobile = await context.newCDPSession(page)
+  await cdpMobile.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: tTouch.x, y: tTouch.y, id: 1 }] })
+  for (let i = 1; i <= 10; i += 1) {
+    await cdpMobile.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: tTouch.x - i * 12, y: tTouch.y + (i % 2), id: 1 }],
+    })
+    await sleep(35)
+  }
+  await cdpMobile.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await sleep(400)
+  const touchScroll = await grid.evaluate((el) => el.scrollLeft)
+  check('터치 가로 끌기: 캐러셀 스크롤', touchScroll > 50, `scrollLeft=${touchScroll}`)
 
   // 세로 드래그로 빼내기: 참석 → 작전판
   await grid.evaluate((el) => { el.scrollLeft = 0 })
@@ -759,10 +779,21 @@ async function recordTests(browser) {
   check('운동장 공격/미드/수비 연한 표시', JSON.stringify(zoneLabels) === JSON.stringify(['공격', '미드', '수비']), zoneLabels.join(','))
   check('불참 아래 기록 영역', await exists(page, '.bench .record-panel .record-table'))
 
-  // 출석 순서 배지: 불참 → 참석으로 옮기면 다음 번호
+  // 출전 총합 배지: 아직 안 뛴 선수는 배지 없음, 1Q 배치 선수는 1
   await dragTo(page, zoneToken('absent', 'abs1'), await zoneCenter(page, 'attending'))
-  const abs1Order = await page.locator(zoneToken('attending', 'abs1')).getAttribute('data-order')
-  check('출석 순서 배지 (새 참석자 다음 번호)', abs1Order === '7', `order=${abs1Order}`)
+  const abs1Badge = await page.locator(zoneToken('attending', 'abs1')).getAttribute('data-badge')
+  const a1Badge = await page.locator(pitchToken('pitch1')).getAttribute('data-badge')
+  check('출전 총합 배지 (미출전 없음 · 1Q 출전=1)', abs1Badge === null && a1Badge === '1', `abs1=${abs1Badge} a1=${a1Badge}`)
+  const recordRows = await page.$$eval('.record-table.players tbody tr th', (els) =>
+    els.map((e) => ({
+      name: e.textContent.replace(/용병/g, '').trim(),
+      guest: Boolean(e.querySelector('.chip-guest')),
+    })).filter((r) => r.name !== '자책/미기록'))
+  const sortedRows = [...recordRows].sort((a, b) =>
+    (a.guest ? 1 : 0) - (b.guest ? 1 : 0) || a.name.localeCompare(b.name, 'ko'))
+  check('참석자별 기록 가나다순 · 용병 맨 아래',
+    JSON.stringify(recordRows) === JSON.stringify(sortedRows),
+    recordRows.map((r) => r.name).join(','))
 
   // 상대팀 이름 (잘림 없이 입력·반영)
   await page.getByLabel('상대팀 이름').fill('테스트상대팀')
@@ -791,6 +822,7 @@ async function recordTests(browser) {
   await rowA1.locator('.play-btn').click()
   await sleep(250)
   check('교체 들어온 선수 출전 0.5', (await rowA1.locator('.play-btn').innerText()).includes('0.5'))
+  check('출전 총합 배지 갱신 (교체 지정 후 0.5)', (await page.locator(zoneToken('attending', 'a1')).getAttribute('data-badge')) === '0.5')
   check('교체 0.5 안내 문구', (await page.locator('.record-panel').innerText()).includes('둘 다 0.5'))
 
   // 쿼터 전환: 배치 세트 분리
@@ -950,8 +982,8 @@ async function mobileScrollTests(browser) {
     benchToken: getComputedStyle(document.querySelector('[data-zone="attending"] .token')).touchAction,
     record: getComputedStyle(document.querySelector('.record-panel')).touchAction,
   }))
-  check('touch-action 분리 (작전판 none · 캐러셀 pan-x · 기록 pan-y)',
-    touchActions.pitch === 'none' && touchActions.benchToken === 'pan-x' && touchActions.record === 'pan-y',
+  check('touch-action 분리 (작전판 none · 캐러셀 말 none · 기록 pan-y)',
+    touchActions.pitch === 'none' && touchActions.benchToken === 'none' && touchActions.record === 'pan-y',
     JSON.stringify(touchActions))
 
   // 기록 영역에서 세로 터치 스크롤: 벤치가 스크롤되고 말은 끌려오지 않는다
@@ -996,6 +1028,27 @@ async function mobileScrollTests(browser) {
   await sleep(200)
   await dragTo(page, zoneToken('attending', 'a1'), await pitchPoint(page, 30, 55))
   check('스크롤 후 말 드래그 정상 (참석 → 작전판)', await exists(page, pitchToken('a1')))
+
+  // 대각선으로 위로 끌기: 실제 손가락처럼 가로 성분이 섞여도 캐러셀이 아니라 말 드래그여야 한다
+  await grid.evaluate((el) => { el.scrollLeft = 0 })
+  await sleep(200)
+  const diagFrom = await center(page, zoneToken('attending', 'a2'))
+  const diagTo = await pitchPoint(page, 55, 60)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: diagFrom.x, y: diagFrom.y, id: 1 }] })
+  for (let i = 1; i <= 14; i += 1) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{
+        x: diagFrom.x + ((diagTo.x - diagFrom.x) * i) / 14,
+        y: diagFrom.y + ((diagTo.y - diagFrom.y) * i) / 14,
+        id: 1,
+      }],
+    })
+    await sleep(35)
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await sleep(400)
+  check('대각선 위로 끌기: 캐러셀 대신 말 드래그 (참석 → 작전판)', await exists(page, pitchToken('a2')))
   check('모바일 스크롤: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()
 }

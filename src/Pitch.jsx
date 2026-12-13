@@ -79,7 +79,7 @@ export default function Pitch({
   landedId,
   onPointerDown,
   onBackgroundPointerDown,
-  orderMap = {},
+  badgeMap = {},
   children,
 }) {
   const onPitch = players.filter((p) => p.pos)
@@ -116,7 +116,7 @@ export default function Pitch({
             player={p}
             className="token-on-pitch"
             source="pitch"
-            order={orderMap[p.id]}
+            badge={badgeMap[p.id]}
             landed={landedId === p.id}
             ghost={dragPlayerId === p.id && dragMoved}
             style={{ left: `${p.pos.x}%`, top: `${posYToScreenY(p.pos.y)}%` }}

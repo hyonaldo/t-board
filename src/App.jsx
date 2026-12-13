@@ -22,7 +22,7 @@ import {
   migrateLegacy,
   normalizeMatch,
   normalizeRoster,
-  orderMap as buildOrderMap,
+  badgeMap as buildBadgeMap,
   playersFromMatch,
   todayKey,
 } from './record'
@@ -203,7 +203,12 @@ export default function App() {
             const res = await fetch(`${API_BASE}/v2/match/${mut.date}`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ mutationId: mut.id, patch: mut.patch, ops: mut.ops }),
+              // patch가 null이면 아예 빼고 보낸다 (Worker가 null patch를 400으로 거부했음)
+              body: JSON.stringify({
+                mutationId: mut.id,
+                ...(mut.patch ? { patch: mut.patch } : {}),
+                ...(mut.ops?.length ? { ops: mut.ops } : {}),
+              }),
             })
             if (res.status === 404) {
               v2AvailableRef.current = false // 구 Worker: 레거시만 사용
@@ -585,26 +590,31 @@ export default function App() {
       const dy = e.clientY - current.startY
 
       // 캐러셀(가로로 넘치는 명단)에서 시작한 손짓 판정:
-      //  - 가로로 끌면 스크롤이다. 천천히 잡고 끌어도 1:1로 따라와야 한다.
-      //  - 세로로 끌면 말을 빼내는 드래그다.
-      // 터치는 CSS touch-action: pan-x 가 네이티브 스크롤을 맡고,
-      // 마우스는 여기서 scrollLeft 를 직접 1:1로 움직인다.
+      //  - 확실히 가로로 끌 때만 스크롤이다. 천천히 잡고 끌어도 1:1로 따라와야 한다.
+      //  - 세로 성분이 조금이라도 있으면 말 드래그를 우선한다. 실제 손가락은
+      //    위로 끌 때도 대각선으로 움직여서, 예전 판정(가로 우세면 스크롤)에서는
+      //    경기장으로 넣으려다 캐러셀만 돌아가는 일이 잦았다.
+      // 네이티브 스크롤에 맡기면 브라우저가 먼저 가져가 pointercancel 로 끊기므로,
+      // 말은 touch-action: none 으로 두고 스크롤도 여기서 scrollLeft 를 직접 움직인다.
       if (current.mode === 'pending' && current.isCarousel) {
-        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-          if (current.pointerType === 'mouse') {
-            const next = { ...current, mode: 'scroll', clientX: e.clientX, clientY: e.clientY }
-            dragRef.current = next
-            setDrag(next)
-            if (current.gridEl) current.gridEl.scrollLeft = current.startScrollLeft - dx
-          } else {
-            // 네이티브 가로 스크롤이 이어받는다. 말 드래그는 여기서 취소.
-            dragRef.current = null
-            setDrag(null)
-            setHoverZone(null)
+        const verticalFirst = Math.abs(dy) > 7 && Math.abs(dy) >= Math.abs(dx) * 0.55
+        const horizontalClear = Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.8
+        if (horizontalClear && !verticalFirst) {
+          const next = {
+            ...current,
+            mode: 'scroll',
+            clientX: e.clientX,
+            clientY: e.clientY,
+            lastX: e.clientX,
+            lastT: performance.now(),
+            velX: 0,
           }
+          dragRef.current = next
+          setDrag(next)
+          if (current.gridEl) current.gridEl.scrollLeft = current.startScrollLeft - dx
           return
         }
-        if (Math.abs(dy) <= 8 && Math.hypot(dx, dy) <= 14) {
+        if (!verticalFirst && Math.hypot(dx, dy) <= 14) {
           const next = { ...current, clientX: e.clientX, clientY: e.clientY }
           dragRef.current = next
           setDrag(next)
@@ -619,7 +629,10 @@ export default function App() {
 
       if (current.mode === 'scroll') {
         if (current.gridEl) current.gridEl.scrollLeft = current.startScrollLeft - dx
-        const next = { ...current, clientX: e.clientX, clientY: e.clientY }
+        const now = performance.now()
+        const dt = Math.max(1, now - (current.lastT || now))
+        const velX = (e.clientX - (current.lastX ?? e.clientX)) / dt
+        const next = { ...current, clientX: e.clientX, clientY: e.clientY, lastX: e.clientX, lastT: now, velX }
         dragRef.current = next
         setDrag(next)
         return
@@ -661,6 +674,17 @@ export default function App() {
     const onUp = (e) => {
       const current = dragRef.current
       finish()
+      // 캐러셀 스크롤은 놓은 뒤에도 관성으로 조금 더 흐르게 (네이티브 느낌 유지)
+      if (current?.mode === 'scroll' && current.gridEl && Math.abs(current.velX || 0) > 0.25) {
+        const grid = current.gridEl
+        let vel = current.velX
+        const step = () => {
+          grid.scrollLeft -= vel * 16
+          vel *= 0.94
+          if (Math.abs(vel) > 0.03) requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }
       if (!current || current.mode !== 'drag' || !current.moved) return
 
       // 실제로 움직인 드래그 뒤에는 더블탭 판정을 초기화한다
@@ -766,9 +790,9 @@ export default function App() {
     const gridEl = source === 'bench' ? e.currentTarget?.closest('.token-grid') : null
     const isCarousel = Boolean(gridEl && gridEl.scrollWidth > gridEl.clientWidth + 4)
 
-    // 캐러셀 안의 말은 가로 스크롤을 막지 않는다. 세로로 끌 때만 말 드래그가 된다.
-    // 작전판 말과 (캐러셀이 아닌) 명단 말은 바로 드래그한다.
-    if (!isCarousel || e.pointerType === 'mouse') e.preventDefault()
+    // 말 위에서 시작한 손짓은 앱이 판정한다(가로=캐러셀 스크롤, 세로=말 드래그).
+    // 브라우저 네이티브 스크롤이 먼저 가져가지 않게 기본 동작을 막는다.
+    e.preventDefault()
 
     const now = performance.now()
     const tap = lastTapRef.current
@@ -1050,7 +1074,7 @@ export default function App() {
   const onPitchCount = totals.onPitch
   const countClass =
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
-  const orderMap = useMemo(() => buildOrderMap(match), [match])
+  const badgeMap = useMemo(() => buildBadgeMap(match), [match])
   const hiddenPlayers = useMemo(() => roster.filter((r) => r.hidden), [roster])
 
   const draggedPlayer = drag ? players.find((p) => p.id === drag.id) : null
@@ -1208,7 +1232,7 @@ export default function App() {
           dropPoint={dropPoint}
           landedId={landedId}
           onPointerDown={startDrag}
-          orderMap={orderMap}
+          badgeMap={badgeMap}
         />
       </main>
 
@@ -1220,7 +1244,7 @@ export default function App() {
         hoverZone={hoverZone}
         onPointerDown={startDrag}
         landedId={landedId}
-        orderMap={orderMap}
+        badgeMap={badgeMap}
       >
         <RecordPanel
           match={match}
@@ -1237,7 +1261,7 @@ export default function App() {
         <Token
           player={draggedPlayer}
           floating
-          order={orderMap[draggedPlayer.id]}
+          badge={badgeMap[draggedPlayer.id]}
           style={{ left: drag.clientX, top: drag.clientY }}
         />
       )}
