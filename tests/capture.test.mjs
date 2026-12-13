@@ -90,5 +90,22 @@ check('#22 명단에 없는 선수 좌표는 그리지 않는다', () => {
   assert.equal(tokens.length, 0)
 })
 
+check('교체 페어: 미니 작전판에서도 한 자리로 그린다 (두 이름 한 말)', () => {
+  const pairPositions = {
+    ...positions,
+    p1: { x: 50, y: 60 }, // p0 자리에 포개 붙은 교체 선수
+  }
+  const tokens = layoutMiniPitchTokens(pairPositions, entries(names), W, H, [['p0', 'p1']])
+  assert.equal(tokens.length, 10, `pair must be one slot, got ${tokens.length}`)
+  assert(tokens.every((t) => t.id !== 'p1'), 'sub token is not drawn separately')
+  const pair = tokens.find((t) => t.id === 'p0')
+  assert(pair && pair.pairName === '가/나', JSON.stringify(pair && pair.pairName))
+  assert(pair.subName === '나')
+  assert(pair.pairFontSize >= 8)
+  // 나머지 자리 간격은 그대로 확보된다
+  const min = minPairDistance(tokens)
+  assert(min >= tokens[0].r * 2 - 1, `min distance ${min.toFixed(1)}`)
+})
+
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)
 process.exit(failed ? 1 : 0)

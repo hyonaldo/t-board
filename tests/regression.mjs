@@ -1854,8 +1854,12 @@ async function featureAbsentWarnBadge(browser) {
   check('득점자 불참 이동: 조용한 ! 경고',
     info.warn === 'record' && info.warnText === '!' && info.warnSize >= 12 && (info.label || '').includes('기록'),
     JSON.stringify(info))
-  check('득점자 불참 이동: 경고 토스트는 띄우지 않음',
-    !/경고|기록이 남/.test(toastAfter) || toastAfter === toastBefore,
+  // 2026-12-14 사용자 요청: 오늘 기록이 남은 선수를 불참으로 옮기면 경고 토스트를 띄운다
+  check('득점자 불참 이동: ⚠️ 기록 남음 경고 토스트',
+    /가선수/.test(toastAfter) && /불참/.test(toastAfter) && /기록이 남/.test(toastAfter),
+    `before=${toastBefore} after=${toastAfter}`)
+  check('득점자 불참 이동: 일반 안내 토스트(✓)가 아니라 경고(⚠️)',
+    toastAfter.includes('⚠') && !toastAfter.startsWith('✓'),
     toastAfter)
   check('득점자 불참 이동: 점수는 그대로 (기록을 조용히 지우지 않음)',
     (await page.locator('.quarter-chip').first().innerText()) === scoreBefore, scoreBefore)
@@ -1942,6 +1946,363 @@ async function featureSemanticEdges(browser) {
   await context.close()
 }
 
+
+// ==========================================================================
+// 교체 페어(한 자리에 2명) — 붙이기/떼기(더블탭·롱프레스)/이동/인원수/0.5Q
+// ==========================================================================
+function pairSeed() {
+  const singles = [
+    ['i1', '선수하나', 10, 62],
+    ['i2', '선수둘', 30, 62],
+    ['i3', '선수셋', 70, 62],
+    ['i4', '선수넷', 90, 62],
+    ['i5', '선수다섯', 15, 75],
+    ['i6', '선수여섯', 35, 75],
+    ['i7', '선수일곱', 65, 75],
+    ['i8', '선수여덟', 85, 75],
+    ['i9', '선수아홉', 50, 55],
+  ].map(([id, name, x, y]) => ({ id, name, group: 'attending', guest: false, pos: { x, y } }))
+  return [
+    ...singles,
+    { id: 'base', name: '효균', group: 'attending', guest: false, pos: { x: 50, y: 78 } },
+    { id: 'sub', name: '상민', group: 'attending', guest: false, pos: null },
+    { id: 'sub2', name: '창현', group: 'attending', guest: false, pos: null },
+    { id: 'taker', name: '대두', group: 'attending', guest: false, pos: { x: 25, y: 90 } },
+  ]
+}
+
+const fieldCounterText = async (page) =>
+  (await page.locator('.field-counter').innerText()).replace(/\s+/g, ' ').trim()
+
+async function pairInfo(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('.pitch [data-pair="true"]')
+    if (!el) return null
+    const names = [...el.querySelectorAll('.token-name')].map((n) => {
+      const r = n.getBoundingClientRect()
+      return { text: n.textContent.trim(), clipped: n.scrollWidth > n.clientWidth + 1, w: Math.round(r.width) }
+    })
+    const tok = el.getBoundingClientRect()
+    const pitch = document.querySelector('.pitch').getBoundingClientRect()
+    return {
+      id: el.getAttribute('data-player-id'),
+      sub: el.getAttribute('data-pair-sub'),
+      names,
+      count: document.querySelectorAll('.pitch [data-pair="true"]').length,
+      energyBase: el.getAttribute('data-pair-energy-base'),
+      energySub: el.getAttribute('data-pair-energy-sub'),
+      cells: [...el.querySelectorAll('.pair-gauges .energy')].map((gauge) =>
+        [...gauge.querySelectorAll('.energy-cell')].map((cell) => {
+          const cw = cell.getBoundingClientRect().width
+          const bw = cell.querySelector('b').getBoundingClientRect().width
+          return cw ? Math.round((bw / cw) * 100) : 0
+        }),
+      ),
+      insidePitch: tok.left >= pitch.left - 1 && tok.right <= pitch.right + 1 && tok.top >= pitch.top - 1,
+      width: Math.round(tok.width),
+      label: el.getAttribute('aria-label'),
+    }
+  })
+}
+
+async function playCell(page, name) {
+  return page.evaluate((nm) => {
+    const row = [...document.querySelectorAll('.record-table.players tbody tr')].find((tr) =>
+      tr.textContent.includes(nm),
+    )
+    if (!row) return null
+    const cell = row.querySelector('.play-btn, .play-static')
+    return cell ? cell.innerText.replace(/\s+/g, '') : null
+  }, name)
+}
+
+async function storedPairs(page, state) {
+  const date = todayKey()
+  const entry = state.store.matches.get(date)
+  return entry?.match?.quarters?.map((q) => q.pairs || []) || []
+}
+
+async function dragPairTo(page, pairSelector, target) {
+  await dragTo(page, pairSelector, target, { verticalFirst: 24 })
+}
+
+async function featurePairTests(browser) {
+  console.log('\n== 교체 페어(붙이기·떼기·이동·인원수) ==')
+  for (const [label, viewport] of [
+    ['PC 1440', { width: 1440, height: 900 }],
+    ['모바일 390', { width: 390, height: 844 }],
+  ]) {
+    const touch = viewport.width < 500
+    const { context, page, state } = await makePage(browser, {
+      viewport,
+      seed: pairSeed(),
+      hasTouch: touch,
+    })
+
+    const before = await fieldCounterText(page)
+    const baseC = await center(page, pitchToken('base'))
+    await dragTo(page, zoneToken('attending', 'sub'), baseC)
+    await sleep(500)
+
+    const pair = await pairInfo(page)
+    const after = await fieldCounterText(page)
+    const toast = await toastText(page)
+    check(`${label}: 벤치 말을 필드 말 위에 포갠다 → 교체 페어 말 1개`,
+      pair && pair.count === 1 && pair.id === 'base' && pair.sub === 'sub',
+      JSON.stringify(pair))
+    check(`${label}: 페어 말에 두 이름이 다 보인다 (효균·상민, 잘림 없음)`,
+      pair && pair.names.map((n) => n.text).join('/') === '효균/상민' && pair.names.every((n) => !n.clipped),
+      JSON.stringify(pair && pair.names))
+    check(`${label}: 페어 말이 작전판 안에 들어온다`, pair && pair.insidePitch, String(pair && pair.width))
+    check(`${label}: 붙이기 토스트`, /교체 페어/.test(toast), toast)
+    check(`${label}: 필드 자리 수는 1자리 (12명이어도 11/11, 초과 아님)`,
+      /11\s*\/\s*11/.test(after) && !(await page.locator('.field-counter.count-over').count()),
+      `before=${before} after=${after}`)
+    check(`${label}: 두 선수 모두 0.5Q 에너지 3.5칸`,
+      pair && pair.energyBase === '3.5' && pair.energySub === '3.5' &&
+        JSON.stringify(pair.cells[0]) === JSON.stringify([100, 100, 100, 50]) &&
+        JSON.stringify(pair.cells[1]) === JSON.stringify([100, 100, 100, 50]),
+      JSON.stringify(pair && { e: [pair.energyBase, pair.energySub], c: pair.cells }))
+    check(`${label}: 참석 명단에서 두 명 다 빠진다`,
+      (await page.locator(zoneToken('attending', 'sub')).count()) === 0 &&
+        (await page.locator(zoneToken('attending', 'base')).count()) === 0)
+    const playBase = await playCell(page, '효균')
+    const playSub = await playCell(page, '상민')
+    check(`${label}: 기록 표 출전 0.5Q (두 선수)`,
+      playBase === '0.5Q' && playSub === '0.5Q', `${playBase} / ${playSub}`)
+    check(`${label}: 서버 저장(pairs) · 두 선수 좌표가 같은 자리`,
+      JSON.stringify(await storedPairs(page, state)) === JSON.stringify([[['base', 'sub']], [], [], []]),
+      JSON.stringify(await storedPairs(page, state)))
+    const stored = state.store.matches.get(todayKey()).match.quarters[0]
+    check(`${label}: 저장된 좌표 일치`,
+      JSON.stringify(stored.positions.base) === JSON.stringify(stored.positions.sub),
+      JSON.stringify([stored.positions.base, stored.positions.sub]))
+
+    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    await page.locator('.pitch').screenshot({
+      path: `/workspace/downloads/tboard-pair-${viewport.width}.png`,
+    })
+    await page.screenshot({
+      path: `/workspace/downloads/tboard-pair-full-${viewport.width}.png`,
+      fullPage: false,
+    })
+
+    // 새로고침 뒤에도 유지(다른 기기와 같은 서버 상태)
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.pitch [data-pair="true"]', { timeout: 8000 })
+    await sleep(500)
+    const afterReload = await pairInfo(page)
+    check(`${label}: 새로고침 뒤에도 교체 페어 유지`,
+      afterReload && afterReload.count === 1 && afterReload.names.map((n) => n.text).join('/') === '효균/상민',
+      JSON.stringify(afterReload))
+
+    // 3명째는 받지 않는다
+    const pairC = await center(page, '.pitch [data-pair="true"]')
+    await dragTo(page, zoneToken('attending', 'sub2'), pairC)
+    await sleep(450)
+    check(`${label}: 3명째 거부 + 안내 토스트`,
+      (await page.locator('.pitch [data-pair="true"]').count()) === 1 && /2명/.test(await toastText(page)),
+      await toastText(page))
+    check(`${label}: 3명째는 벤치에 그대로`, (await page.locator(zoneToken('attending', 'sub2')).count()) === 1)
+
+    // 짧은 드래그 = 페어 통째로 이동
+    await dragPairTo(page, '.pitch [data-pair="true"]', await pitchPoint(page, 30, 55))
+    await sleep(450)
+    const moved = state.store.matches.get(todayKey()).match.quarters[0]
+    check(`${label}: 페어 통째로 이동 (두 선수 좌표 동일·한 자리)`,
+      JSON.stringify(moved.pairs) === JSON.stringify([['base', 'sub']]) &&
+        JSON.stringify(moved.positions.base) === JSON.stringify(moved.positions.sub) &&
+        Math.abs(moved.positions.base.x - 30) < 6,
+      JSON.stringify([moved.positions.base, moved.positions.sub]))
+    check(`${label}: 이동 뒤에도 11/11 자리`, /11\s*\/\s*11/.test(await fieldCounterText(page)))
+
+    // 더블탭 → 교체 선수(sub)만 벤치로, 기준 선수는 1Q
+    const pc = await center(page, '.pitch [data-pair="true"]')
+    if (touch) {
+      await page.touchscreen.tap(pc.x, pc.y)
+      await page.touchscreen.tap(pc.x, pc.y)
+    } else {
+      await page.mouse.dblclick(pc.x, pc.y)
+    }
+    await sleep(600)
+    check(`${label}: 더블탭 → 페어 해제`,
+      (await page.locator('.pitch [data-pair="true"]').count()) === 0 &&
+        (await page.locator(zoneToken('attending', 'sub')).count()) === 1,
+      await toastText(page))
+    check(`${label}: 더블탭 뒤 기준 선수 1Q · 남은 선수 0Q`,
+      (await playCell(page, '효균')) === '1Q' && (await playCell(page, '상민')) === '0Q',
+      `${await playCell(page, '효균')} / ${await playCell(page, '상민')}`)
+    // 교체 선수가 벤치로 나가면 자리 수는 11 그대로(선수만 11명)
+    check(`${label}: 더블탭 뒤 자리 수 11/11`, /11\s*\/\s*11/.test(await fieldCounterText(page)),
+      await fieldCounterText(page))
+
+    // 다시 붙이고, 롱프레스 → 분리 선택창에서 기준 선수를 벤치로
+    await dragTo(page, zoneToken('attending', 'sub'), await center(page, pitchToken('base')))
+    await sleep(450)
+    check(`${label}: 다시 붙이기`, (await page.locator('.pitch [data-pair="true"]').count()) === 1)
+    const qc = await center(page, '.pitch [data-pair="true"]')
+    await page.mouse.move(qc.x, qc.y)
+    await page.mouse.down()
+    await sleep(650)
+    const menuOpen = await page.locator('.pair-menu').count()
+    check(`${label}: 롱프레스 → 분리 선택창`, menuOpen === 1, String(menuOpen))
+    const menuButtons = await page.locator('.pair-menu button').allInnerTexts()
+    check(`${label}: 선택창에 두 선수 이름`,
+      menuButtons.length === 2 && menuButtons.join('|').includes('효균') && menuButtons.join('|').includes('상민'),
+      JSON.stringify(menuButtons))
+    await page.locator('.pair-menu button[data-detach="base"]').click()
+    await sleep(120)
+    await page.mouse.up()
+    await sleep(500)
+    check(`${label}: 롱프레스로 고른 선수(효균)만 벤치로`,
+      (await page.locator(zoneToken('attending', 'base')).count()) === 1 &&
+        (await page.locator('.pitch [data-pair="true"]').count()) === 0 &&
+        (await page.locator(pitchToken('sub')).count()) === 1,
+      JSON.stringify({ pairs: await page.locator('.pitch [data-pair="true"]').count() }))
+    check(`${label}: 남은 선수는 그 자리에 1Q`,
+      (await playCell(page, '상민')) === '1Q', String(await playCell(page, '상민')))
+    check(`${label}: 페이지 에러 없음`, state.pageErrors.length === 0, state.pageErrors.join(' | '))
+
+    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    await page.locator('.pitch').screenshot({
+      path: `/workspace/downloads/tboard-pair-detached-${viewport.width}.png`,
+    })
+    await context.close()
+  }
+}
+
+// 1~4쿼터 모두 교체 페어 + 결과 이미지(4개 미니 작전판) 확인
+async function featurePairAllQuarters(browser) {
+  console.log('\n== 교체 페어 1~4쿼터 + 결과 이미지 ==')
+  const date = todayKey()
+  const singles = [
+    ['i1', '선수하나', 10, 62], ['i2', '선수둘', 30, 62], ['i3', '선수셋', 70, 62],
+    ['i4', '선수넷', 90, 62], ['i5', '선수다섯', 15, 75], ['i6', '선수여섯', 35, 90],
+    ['i7', '선수일곱', 65, 90], ['i8', '선수여덟', 85, 75],
+  ]
+  const pairPos = { x: 50, y: 75 }
+  const mkQuarter = (extra = {}) => {
+    const positions = {}
+    for (const [id, , x, y] of singles) positions[id] = { x, y }
+    positions.base = { ...pairPos }
+    positions.sub = { ...pairPos }
+    return { positions, opponentScore: 0, stats: {}, playOverride: {}, pairs: [['base', 'sub']], ...extra }
+  }
+  const crafted = {
+    date,
+    opponent: '페어FC',
+    attendance: {
+      i1: 1, i2: 2, i3: 3, i4: 4, i5: 5, i6: 6, i7: 7, i8: 8, base: 9, sub: 10,
+    },
+    quarters: [mkQuarter(), mkQuarter(), mkQuarter(), mkQuarter()],
+  }
+  const seed = [
+    ...singles.map(([id, name, x, y]) => ({ id, name, group: 'attending', guest: false, pos: { x, y } })),
+    { id: 'base', name: '효균', group: 'attending', guest: false, pos: { ...pairPos } },
+    { id: 'sub', name: '상민', group: 'attending', guest: false, pos: { ...pairPos } },
+    // 벤치에도 한 명 (참석 영역이 비지 않게)
+    { id: 'waiting', name: '대기선수', group: 'attending', guest: false, pos: null },
+  ]
+  const { context, page, state } = await makePage(browser, { viewport: { width: 1440, height: 900 }, seed })
+  const entry = state.store.matches.get(date)
+  entry.match = crafted
+  entry.version += 1
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.pitch [data-pair="true"]')
+  await sleep(700)
+
+  for (let q = 0; q < 4; q += 1) {
+    if (q > 0) {
+      await page.locator('.quarter-chip').nth(q).click()
+      await sleep(500)
+    }
+    const info = await pairInfo(page)
+    const counter = await fieldCounterText(page)
+    // 기록 표 '출전'은 경기 합계, 그 쿼터 값은 버튼 title 에 있다
+    const titles = await page.evaluate(() =>
+      [...document.querySelectorAll('.record-table.players tbody tr')]
+        .filter((tr) => /효균|상민/.test(tr.textContent))
+        .map((tr) => tr.querySelector('.play-btn')?.getAttribute('title') || ''),
+    )
+    check(`${q + 1}Q: 교체 페어 말 + 두 이름`,
+      info && info.count === 1 && info.names.map((n) => n.text).join('/') === '효균/상민' &&
+        info.names.every((n) => !n.clipped),
+      JSON.stringify(info && info.names))
+    check(`${q + 1}Q: 8자리 + 페어 1자리 = 9/11 (초과 아님)`,
+      /9\s*\/\s*11/.test(counter), counter)
+    check(`${q + 1}Q: 그 쿼터 출전 0.5Q (두 선수)`,
+      titles.length === 2 && titles.every((t) => t.includes(`${q + 1}Q 출전 0.5`)),
+      JSON.stringify(titles))
+    // 게이지는 경기 합계 기준(4 - 2Q = 2칸). 페어 한 쿼터당 0.5칸씩 소모된다.
+    check(`${q + 1}Q: 에너지 2칸 (4 - 합계 2Q)`,
+      info && info.energyBase === '2' && info.energySub === '2',
+      JSON.stringify(info && [info.energyBase, info.energySub]))
+  }
+  // 4쿼터 × 0.5 = 2Q (시즌 통계·합계 일관)
+  check('4쿼터 합계: 두 선수 출전 2Q',
+    (await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('.record-table.players tbody tr')]
+      return rows.filter((tr) => /효균|상민/.test(tr.textContent)).map((tr) =>
+        tr.querySelector('.play-btn, .play-static')?.innerText.replace(/\s+/g, ''),
+      )
+    })).every((v) => v === '2Q'))
+
+  // 결과 이미지: 4개 미니 작전판 모두에 페어(청록 반쪽)가 그려지는지 픽셀로 확인
+  await page.locator('.actions .action-btn[aria-label="더보기"]').click()
+  await page.getByRole('menuitem', { name: /이미지 저장/ }).click()
+  await page.waitForSelector('.share-preview img', { timeout: 10000 })
+  await sleep(900)
+  const teal = await page.evaluate(async () => {
+    const img = document.querySelector('.share-preview img')
+    const im = new Image()
+    im.src = img.src
+    await im.decode()
+    const c = document.createElement('canvas')
+    c.width = im.naturalWidth
+    c.height = im.naturalHeight
+    const ctx = c.getContext('2d')
+    ctx.drawImage(im, 0, 0)
+    const gap = 24
+    const cellW = (c.width - gap * 3) / 2
+    const pitchH = Math.round(cellW * 0.79)
+    const cellH = pitchH + 52
+    // 페어 말 중심: 미니 작전판 좌표계와 같다 (x=50%, y=75 → 화면 50%)
+    const relX = cellW * 0.5
+    const relY = pitchH * 0.5
+    const counts = []
+    for (let i = 0; i < 4; i += 1) {
+      const ox = gap + (i % 2) * (cellW + gap)
+      const oy = 170 + Math.floor(i / 2) * (cellH + gap) + 48
+      const cx = Math.round(ox + relX)
+      const cy = Math.round(oy + relY)
+      const data = ctx.getImageData(cx - 34, cy - 34, 68, 68).data
+      let n = 0
+      for (let k = 0; k < data.length; k += 4) {
+        const r = data[k]
+        const g = data[k + 1]
+        const b = data[k + 2]
+        // 청록(교체 선수 반쪽): 초록 잔디(b≈63)와 구분된다
+        if (r < 110 && g > 95 && b > 88 && b + 25 >= g) n += 1
+      }
+      counts.push(n)
+    }
+    return counts
+  })
+  check('결과 이미지: 4개 미니 작전판 모두 교체 페어(청록 반쪽) 그려짐',
+    teal.length === 4 && teal.every((n) => n > 120), JSON.stringify(teal))
+
+  const dl = page.waitForEvent('download', { timeout: 10000 })
+  await page.getByRole('button', { name: '결과 이미지 저장' }).click()
+  const download = await dl
+  const path = await download.path()
+  const size = path ? fs.statSync(path).size : 0
+  fs.mkdirSync('/workspace/downloads', { recursive: true })
+  if (path) fs.copyFileSync(path, '/workspace/downloads/tboard-pair-share-allquarters.png')
+  check('결과 이미지: 4쿼터 페어 포함 PNG 다운로드', size > 20000, `${size} bytes`)
+  check('교체 페어 1~4쿼터: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
 // ONLY=import 처럼 한 묶음만 돌려 디버깅할 수 있다 (배포 전에는 비워두고 전부 실행)
 const ONLY = process.env.ONLY || ''
 const run = (name) => !ONLY || ONLY === name
@@ -1957,6 +2318,8 @@ try {
   if (run('recordsync')) await recordSyncTests(browser)
   if (run('scroll')) await mobileScrollTests(browser)
   if (run('issues')) await issueTests(browser)
+  if (run('pair')) await featurePairTests(browser)
+  if (run('pairall')) await featurePairAllQuarters(browser)
   if (run('import')) await rosterImportTests(browser, {
     check,
     makePage,

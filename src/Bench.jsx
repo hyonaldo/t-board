@@ -86,7 +86,9 @@ export default function Bench({
   children,
 }) {
   const bench = (group) => players.filter((p) => !p.pos && p.group === group)
-  const onField = (group) => players.filter((p) => p.pos && p.group === group).length
+  // 교체 페어 2명은 한 자리 — 위 카운터(필드 X / 11)와 같은 기준으로 센다
+  const onField = (group) =>
+    players.filter((p) => p.pos && p.group === group && p.pairRole !== 'sub').length
   // 불참인데 오늘 기록이 남은 선수 → 조용한 '!' 경고 (토스트 없음)
   const warnOf = (id) => Boolean(recordedIds && recordedIds.has(id))
 

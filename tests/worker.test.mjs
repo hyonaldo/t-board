@@ -93,7 +93,7 @@ function assertStatus(result, status, message) {
   }
 }
 
-const emptyQuarter = () => ({ positions: {}, opponentScore: 0, stats: {}, playOverride: {} })
+const emptyQuarter = () => ({ positions: {}, opponentScore: 0, stats: {}, playOverride: {}, pairs: [] })
 const sampleRoster = () => [
   { id: 'p1', name: '홍길동', guest: false, hidden: false },
   { id: 'p2', name: '김철수', guest: true, hidden: false },
@@ -246,7 +246,7 @@ await test('match PUT 생성/갱신과 버전 충돌 409', async () => {
     opponent: '상대FC',
     attendance: { p1: 1, p2: 2 },
     quarters: [
-      { positions: { p1: { x: 50, y: 80 } }, opponentScore: 1, stats: { p1: { g: 2, a: 1 } }, playOverride: { p2: 0.5 } },
+      { positions: { p1: { x: 50, y: 80 } }, opponentScore: 1, stats: { p1: { g: 2, a: 1 } }, playOverride: { p2: 0.5 }, pairs: [] },
       emptyQuarter(),
       emptyQuarter(),
       emptyQuarter(),
@@ -732,6 +732,160 @@ await test('#20 동시 PUT: 진 쪽은 409로 되돌려 조용히 덮어쓰지 �
 })
 
 // ---------------------------------------------------------------------------
+
+await test('교체 페어: pairs 저장·좌표 한 자리 정규화·1~4쿼터 모두 검증', async () => {
+  const env = makeEnv()
+  const q = (extra) => ({ ...emptyQuarter(), ...extra })
+  const match = {
+    date: '2026-12-14',
+    opponent: '',
+    attendance: { a: 1, b: 2, c: 3 },
+    quarters: [
+      q({ positions: { a: { x: 50, y: 70 }, b: { x: 10, y: 90 }, c: { x: 30, y: 60 } }, pairs: [['a', 'b']] }),
+      q({ positions: { a: { x: 50, y: 70 }, c: { x: 30, y: 60 } }, pairs: [['a', 'c']] }),
+      q({ positions: { b: { x: 40, y: 70 }, c: { x: 30, y: 60 } }, pairs: [['b', 'c']] }),
+      q({ positions: { a: { x: 40, y: 70 }, b: { x: 44, y: 72 } }, pairs: [['a', 'b']] }),
+    ],
+  }
+  const res = await call(env, 'PUT', '/v2/match/2026-12-14', { match, baseVersion: 0 })
+  assertStatus(res, 200)
+  for (let i = 0; i < 4; i += 1) {
+    const qq = res.json.match.quarters[i]
+    assert(Array.isArray(qq.pairs) && qq.pairs.length === 1, `${i + 1}Q pair saved`)
+    const [base, sub] = qq.pairs[0]
+    assertEqual(qq.positions[sub], qq.positions[base])
+  }
+  const read = await call(env, 'GET', '/v2/match/2026-12-14')
+  assertStatus(read, 200)
+  assertEqual(read.json.match.quarters[2].pairs, [['b', 'c']])
+})
+
+await test('교체 페어: 형식 오류는 400, 배치 없는 선수 페어는 조용히 제거', async () => {
+  const env = makeEnv()
+  const put = (quarters) =>
+    call(env, 'PUT', '/v2/match/2026-12-15', {
+      match: { date: '2026-12-15', opponent: '', attendance: { a: 1, b: 2 }, quarters },
+      baseVersion: 0,
+    })
+  const ok = await put([{ positions: { a: { x: 50, y: 70 } }, pairs: [['a', 'b']] }])
+  assertStatus(ok, 200)
+  assertEqual(ok.json.match.quarters[0].pairs, []) // 배치 없는 b → 페어만 제거
+  let version = ok.json.version
+
+  const bad = [
+    [['a', 'a']], // 같은 선수
+    [['a']], // 길이 1
+    [['a', 'b', 'c']], // 길이 3
+    [[1, 2]], // 문자열 아님
+    [['a', 'b'], ['a', 'b']], // 중복
+    'nope', // 배열 아님
+  ]
+  for (const pairs of bad) {
+    const res = await call(env, 'PUT', '/v2/match/2026-12-15', {
+      match: {
+        date: '2026-12-15',
+        opponent: '',
+        attendance: { a: 1, b: 2 },
+        quarters: [{ positions: { a: { x: 50, y: 70 }, b: { x: 50, y: 70 } }, pairs }],
+      },
+      baseVersion: version,
+    })
+    assert(res.status === 400, `pairs ${JSON.stringify(pairs)} → ${res.status}`)
+  }
+})
+
+await test('교체 페어: PATCH 로 추가/해제되고 배열은 통째로 교체된다', async () => {
+  const env = makeEnv()
+  const base = {
+    date: '2026-12-16',
+    opponent: '',
+    attendance: { a: 1, b: 2 },
+    quarters: [
+      { positions: { a: { x: 50, y: 70 }, b: { x: 50, y: 70 } }, opponentScore: 0, stats: {}, playOverride: {}, pairs: [] },
+      emptyQuarter(),
+      emptyQuarter(),
+      emptyQuarter(),
+    ],
+  }
+  await call(env, 'PUT', '/v2/match/2026-12-16', { match: base, baseVersion: 0 })
+  // 실제 클라이언트는 quarters 배열을 통째로 보낸다(diffPatch: 배열은 교체)
+  const add = await call(env, 'PATCH', '/v2/match/2026-12-16', {
+    mutationId: 'm-pair-1',
+    patch: {
+      quarters: [
+        { positions: { a: { x: 50, y: 70 }, b: { x: 50, y: 70 } }, opponentScore: 0, stats: {}, playOverride: {}, pairs: [['a', 'b']] },
+        emptyQuarter(),
+        emptyQuarter(),
+        emptyQuarter(),
+      ],
+    },
+  })
+  assertStatus(add, 200)
+  assertEqual(add.json.match.quarters[0].pairs, [['a', 'b']])
+  const drop = await call(env, 'PATCH', '/v2/match/2026-12-16', {
+    mutationId: 'm-pair-2',
+    patch: {
+      quarters: [
+        { positions: { a: { x: 50, y: 70 }, b: { x: 50, y: 70 } }, opponentScore: 0, stats: {}, playOverride: {}, pairs: [] },
+        emptyQuarter(),
+        emptyQuarter(),
+        emptyQuarter(),
+      ],
+    },
+  })
+  assertStatus(drop, 200)
+  assertEqual(drop.json.match.quarters[0].pairs, [])
+})
+
+await test('교체 페어: 구버전 클라이언트가 pairs 없이 quarters 를 보내도 페어가 유지된다', async () => {
+  const env = makeEnv()
+  const base = {
+    date: '2026-12-17',
+    opponent: '',
+    attendance: { a: 1, b: 2, c: 3 },
+    quarters: [
+      {
+        positions: { a: { x: 50, y: 70 }, b: { x: 50, y: 70 }, c: { x: 20, y: 80 } },
+        opponentScore: 0,
+        stats: {},
+        playOverride: {},
+        pairs: [['a', 'b']],
+      },
+      emptyQuarter(),
+      emptyQuarter(),
+      emptyQuarter(),
+    ],
+  }
+  await call(env, 'PUT', '/v2/match/2026-12-17', { match: base, baseVersion: 0 })
+  // 구버전 앱: pairs 키 없이 좌표만 바꿔 보낸다
+  const oldClient = {
+    quarters: [
+      { positions: { a: { x: 40, y: 66 }, b: { x: 50, y: 70 }, c: { x: 20, y: 80 } }, opponentScore: 0, stats: {}, playOverride: {} },
+      emptyQuarter(),
+      emptyQuarter(),
+      emptyQuarter(),
+    ],
+  }
+  const res = await call(env, 'PATCH', '/v2/match/2026-12-17', { mutationId: 'old-1', patch: oldClient })
+  assertStatus(res, 200)
+  assertEqual(res.json.match.quarters[0].pairs, [['a', 'b']], 'old client keeps pairs')
+  // 페어는 한 자리: 좌표가 기준선수 자리로 맞춰진다
+  assertEqual(res.json.match.quarters[0].positions.b, { x: 40, y: 66 })
+  // 새 클라이언트는 pairs: [] 로 페어를 지운다
+  const cleared = await call(env, 'PATCH', '/v2/match/2026-12-17', {
+    mutationId: 'new-1',
+    patch: {
+      quarters: [
+        { positions: { a: { x: 40, y: 66 }, b: { x: 50, y: 70 }, c: { x: 20, y: 80 } }, opponentScore: 0, stats: {}, playOverride: {}, pairs: [] },
+        emptyQuarter(),
+        emptyQuarter(),
+        emptyQuarter(),
+      ],
+    },
+  })
+  assertStatus(cleared, 200)
+  assertEqual(cleared.json.match.quarters[0].pairs, [])
+})
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) {

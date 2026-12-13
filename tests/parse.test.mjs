@@ -122,7 +122,8 @@ check('정확 매칭 (오창훈 → 창훈)', matched[2].player?.id === 'a3', JS
 check('정확 매칭 (서영현 → 영현)', matched[3].player?.id === 'a4', JSON.stringify(matched[3]))
 check('한 글자 오인식: 상태가 다르면 새 회원으로', matched[4].player === null, JSON.stringify(matched[4]))
 const sameGroup = matchNames([{ name: '박효군', group: GROUP.ATTENDING }], roster)
-check('한 글자 오인식: 상태가 같으면 같은 사람으로(중복 생성 안 함)', sameGroup[0].player?.id === 'a1' && sameGroup[0].kind === 'same', JSON.stringify(sameGroup[0]))
+// 2026-12-14: 한 글자 차이는 '명단에 없는 다른 회원'으로 본다 (밴드 이름은 회원 목록에서 고른 값)
+check('한 글자 차이 이름은 새 회원 후보로 둔다 (다른 사람일 수 있음)', sameGroup[0].player === null, JSON.stringify(sameGroup[0]))
 
 console.log('\n== 반영 계획 ==')
 const parsed = {
@@ -163,14 +164,14 @@ check('정우(불참) → 참석', nameOf('b4') === GROUP.ATTENDING)
 check('효균 참석 유지', nameOf('a1') === GROUP.ATTENDING)
 check('용병 9명 그대로', samplePlan.next.filter((p) => p.guest).length === 9 && samplePlan.next.filter((p) => p.guest).every((p) => p.group === GROUP.ATTENDING))
 check(
-  '참 11 · 불 12 모두 명단에 반영 · 새 회원 3 (준석·영훈·병주)',
-  samplePlan.stats.added === 3 &&
-    ['준석', '영훈', '병주'].every((n) => samplePlan.next.some((p) => p.name === n)) &&
-    samplePlan.stats.fuzzy === 1,
+  '참 11 · 불 12 모두 명단에 반영 · 새 회원 4 (준석·영훈·원준·병주)',
+  samplePlan.stats.added === 4 &&
+    ['준석', '영훈', '원준', '병주'].every((n) => samplePlan.next.some((p) => p.name === n)) &&
+    samplePlan.stats.fuzzy === 0,
   JSON.stringify({ stats: samplePlan.stats, att: samplePlan.next.filter((p) => p.group === GROUP.ATTENDING && !p.guest).map((p) => p.name), abs: samplePlan.next.filter((p) => p.group === GROUP.ABSENT).map((p) => p.name) }),
 )
 const voteAtt = ['민규', '정혁', '대두', '용석', '춘페이', '정우', '준희', '효균', '창훈', '성제', '준석']
-const voteAbs = ['성윤', '창현', '성호', '영훈', '석현', '순용', '변병주→병주', '범혁', '영현', '승태', '재성']
+const voteAbs = ['성윤', '창현', '성호', '영훈', '석현', '순용', '원준', '변병주→병주', '범혁', '영현', '승태', '재성']
 check(
   '참 11명 전원 참석 상태',
   voteAtt.every((n) => samplePlan.next.find((p) => p.name === n)?.group === GROUP.ATTENDING),

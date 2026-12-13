@@ -240,7 +240,33 @@ function normalizeQuarter(quarter) {
     }
   }
 
-  return { ...quarter, positions, opponentScore, stats, playOverride }
+  // 교체 페어 [[기준선수, 교체선수], ...] — 한 자리에 2명.
+  // 형식이 틀린 값은 400 으로 거부하고, 배치가 없는 선수를 가리키는 페어는
+  // 예전/구버전 클라이언트가 배치를 지운 경우이므로 조용히 뺀다(저장을 막지 않는다).
+  const rawPairs = quarter.pairs === undefined ? [] : quarter.pairs
+  if (!Array.isArray(rawPairs)) badRequest('pairs must be an array')
+  if (rawPairs.length > MAX_MAP_ENTRIES) badRequest('pairs has too many entries')
+  const paired = new Set()
+  const pairs = []
+  for (const pair of rawPairs) {
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      badRequest('each pair must be an array of 2 player ids')
+    }
+    const base = assertId(pair[0], 'pair id')
+    const sub = assertId(pair[1], 'pair id')
+    if (base === sub) badRequest('pair ids must differ')
+    if (paired.has(base) || paired.has(sub)) {
+      badRequest('a player can be in at most one pair')
+    }
+    if (!positions[base] || !positions[sub]) continue
+    paired.add(base)
+    paired.add(sub)
+    // 페어는 한 자리: 교체 선수 좌표를 기준선수 자리로 맞춘다
+    positions[sub] = { ...positions[base], x: positions[base].x, y: positions[base].y }
+    pairs.push([base, sub])
+  }
+
+  return { ...quarter, positions, opponentScore, stats, playOverride, pairs }
 }
 
 function normalizeMutationIds(mutationIds) {
@@ -543,6 +569,18 @@ async function handleMatch(request, env, date) {
       const merged = clone(match)
       if (patch !== undefined && patch !== null) {
         const { mutationIds: _ignored, ...rest } = patch
+        // 구버전 클라이언트는 pairs 를 모른 채 quarters 배열을 통째로 보낸다.
+        // 그대로 덮으면 다른 기기가 만든 교체 페어가 조용히 사라지므로,
+        // pairs 키가 아예 없는 쿼터는 지금 저장된 페어를 보존한다.
+        // (새 클라이언트는 페어를 지울 때도 pairs: [] 를 보낸다)
+        if (Array.isArray(rest.quarters)) {
+          rest.quarters = rest.quarters.map((q, index) => {
+            if (!isPlainObject(q) || Object.prototype.hasOwnProperty.call(q, 'pairs')) return q
+            const current = merged.quarters?.[index]
+            const pairs = Array.isArray(current?.pairs) ? current.pairs : []
+            return pairs.length ? { ...q, pairs } : q
+          })
+        }
         deepMerge(merged, rest)
       }
       const normalized = normalizeMatch(merged, date)
