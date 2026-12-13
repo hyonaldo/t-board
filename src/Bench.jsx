@@ -17,6 +17,7 @@ function Group({
   canAccept,
   dragPlayer,
   landedId,
+  orderMap = {},
 }) {
   // 훅은 JSX에서 참조하기 전에 선언해야 한다.
   // (선언 전에 placeholderRef를 참조하면 드래그 중 렌더가 죽어 검은 화면이 된다)
@@ -61,6 +62,7 @@ function Group({
         key={p.id}
         player={p}
         source="bench"
+        order={orderMap[p.id]}
         landed={landedId === p.id}
         ghost={dragging?.id === p.id && dragging.moved}
         onPointerDown={onPointerDown}
@@ -99,7 +101,7 @@ function Group({
   )
 }
 
-export default function Bench({ zones, players, totals, dragging, hoverZone, onPointerDown, landedId }) {
+export default function Bench({ zones, players, totals, dragging, hoverZone, onPointerDown, landedId, orderMap, children }) {
   const bench = (group) => players.filter((p) => !p.pos && p.group === group)
   const onField = (group) => players.filter((p) => p.pos && p.group === group).length
 
@@ -124,6 +126,7 @@ export default function Bench({ zones, players, totals, dragging, hoverZone, onP
         canAccept={canDrop}
         dragPlayer={dragPlayer}
         landedId={landedId}
+        orderMap={orderMap}
       />
       <Group
         zoneKey="absent"
@@ -140,7 +143,9 @@ export default function Bench({ zones, players, totals, dragging, hoverZone, onP
         canAccept={canDrop}
         dragPlayer={dragPlayer}
         landedId={landedId}
+        orderMap={orderMap}
       />
+      {children}
     </aside>
   )
 }

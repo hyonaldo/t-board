@@ -14,37 +14,84 @@ import {
   savePlayers,
   screenYToPosY,
 } from './board'
+import {
+  applyPlayersToRecord,
+  diffPatch,
+  emptyMatch,
+  isValidDateKey,
+  migrateLegacy,
+  normalizeMatch,
+  normalizeRoster,
+  orderMap as buildOrderMap,
+  playersFromMatch,
+  todayKey,
+} from './record'
 import Bench from './Bench'
+import MatchStrip from './MatchStrip'
 import Pitch from './Pitch'
+import RecordPanel from './RecordPanel'
 import RosterDialog from './RosterDialog'
 import RosterImportDialog from './RosterImportDialog'
+import ShareDialog from './ShareDialog'
+import StatsDialog from './StatsDialog'
 import Token from './Token'
-import { saveBoardImage } from './capture'
 import { buildImportPlan } from './rosterImport'
 
 const SYNC_LABEL = {
   connecting: '연결 중...',
   synced: '실시간 동기화',
   saving: '저장 중...',
-  error: '동기화 오류',
+  error: '동기화 오류 · 재시도 중',
 }
 
+const API_BASE = SYNC_API_URL.replace(/\/state$/, '')
+const V2_CACHE_KEY = 't-board-v2-cache'
 const DOUBLE_TAP_MS = 380
 
 function makeId() {
   return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 }
 
+function loadLocalState() {
+  const today = todayKey()
+  try {
+    const raw = localStorage.getItem(V2_CACHE_KEY)
+    if (raw) {
+      const cache = JSON.parse(raw)
+      const roster = normalizeRoster(cache.roster)
+      const matches = {}
+      for (const [date, m] of Object.entries(cache.matches || {})) {
+        if (isValidDateKey(date)) matches[date] = normalizeMatch(m, date)
+      }
+      if (roster.length) {
+        const match = matches[today] || emptyMatch(today)
+        return { roster, match, matches, quarter: 0 }
+      }
+    }
+  } catch {
+    // 캐시 손상 시 기존 상태로 마이그레이션
+  }
+  const { roster, match } = migrateLegacy(loadPlayers(), today)
+  return { roster, match, matches: { [today]: match }, quarter: 0 }
+}
+
 export default function App() {
-  const [players, setPlayers] = useState(loadPlayers)
+  const [initial] = useState(loadLocalState)
+  const [roster, setRoster] = useState(initial.roster)
+  const [match, setMatch] = useState(initial.match)
+  const [quarter, setQuarter] = useState(initial.quarter)
+  const [players, setPlayers] = useState(() =>
+    playersFromMatch(initial.roster, initial.match, initial.quarter),
+  )
   const [drag, setDrag] = useState(null)
   const [hoverZone, setHoverZone] = useState(null)
   const [syncStatus, setSyncStatus] = useState('connecting')
   const [undoDepth, setUndoDepth] = useState(0)
   const [toast, setToast] = useState(null)
-  const [capturing, setCapturing] = useState(false)
   const [rosterOpen, setRosterOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [statsOpen, setStatsOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [landedId, setLandedId] = useState(null)
 
@@ -55,20 +102,27 @@ export default function App() {
   }
   const dragRef = useRef(null)
   const playersRef = useRef(players)
+  const rosterRef = useRef(roster)
+  const matchRef = useRef(match)
+  const quarterRef = useRef(quarter)
+  const matchesCacheRef = useRef(initial.matches)
   const undoRef = useRef([])
   const lastSyncedAtRef = useRef(0)
-  const savingCountRef = useRef(0)
+  const rosterVersionRef = useRef(0)
+  const matchVersionRef = useRef(0)
+  const v2AvailableRef = useRef(null) // null=미확인, true/false
+  const queueRef = useRef([])
+  const processingRef = useRef(false)
+  const retryTimerRef = useRef(0)
   const toastTimerRef = useRef(0)
   const landedTimerRef = useRef(0)
   const menuRef = useRef(null)
   const lastTapRef = useRef(null)
-  const writeChainRef = useRef(Promise.resolve())
-  const retryTimerRef = useRef(0)
-  const retryCountRef = useRef(0)
-  const pushStateRef = useRef(null)
-  const unsavedRef = useRef(false)
 
   playersRef.current = players
+  rosterRef.current = roster
+  matchRef.current = match
+  quarterRef.current = quarter
 
   const showToast = useCallback((message, ms = 1800) => {
     setToast(message)
@@ -76,7 +130,6 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), ms)
   }, [])
 
-  // 드롭 성공을 눈으로 확인할 수 있게 착지한 말을 잠깐 튀게 한다
   const markLanded = useCallback((id, pattern = 12) => {
     setLandedId(id)
     window.clearTimeout(landedTimerRef.current)
@@ -84,7 +137,6 @@ export default function App() {
     if (navigator.vibrate) navigator.vibrate(pattern)
   }, [])
 
-  // 더보기 메뉴 바깥 클릭 / Esc 로 닫기
   useEffect(() => {
     if (!menuOpen) return
     const onDown = (e) => {
@@ -101,100 +153,212 @@ export default function App() {
     }
   }, [menuOpen])
 
-  // 로컬 캐시 저장
+  // 로컬 캐시 (v2 + 기존 키 병행)
   useEffect(() => {
     savePlayers(players)
   }, [players])
+  useEffect(() => {
+    matchesCacheRef.current[match.date] = match
+    try {
+      localStorage.setItem(
+        V2_CACHE_KEY,
+        JSON.stringify({ roster, matches: matchesCacheRef.current }),
+      )
+    } catch {
+      // ignore
+    }
+  }, [roster, match])
 
-  // 저장 실패 후 재시도 (최신 상태 기준, 최대 5회)
-  const scheduleRetry = useCallback(() => {
-    if (retryCountRef.current >= 5) return
-    window.clearTimeout(retryTimerRef.current)
-    retryTimerRef.current = window.setTimeout(() => {
-      if (!unsavedRef.current) return
-      retryCountRef.current += 1
-      void pushStateRef.current?.(playersRef.current)
-    }, 2500)
+  const snapshot = useCallback(
+    () => ({
+      roster: rosterRef.current,
+      match: matchRef.current,
+      quarter: quarterRef.current,
+      players: playersRef.current,
+    }),
+    [],
+  )
+
+  const applyState = useCallback((next) => {
+    rosterRef.current = next.roster
+    matchRef.current = next.match
+    quarterRef.current = next.quarter
+    playersRef.current = next.players
+    setRoster(next.roster)
+    setMatch(next.match)
+    setQuarter(next.quarter)
+    setPlayers(next.players)
   }, [])
 
-  // 네트워크가 돌아오면 바로 다시 저장한다
+  // ---- 동기화 큐: 패치/증감 연산 + 명단 + 레거시 /state 병행 저장 ----
+  const processQueue = useCallback(async () => {
+    if (processingRef.current) return
+    processingRef.current = true
+    try {
+      while (queueRef.current.length) {
+        const mut = queueRef.current[0]
+        setSyncStatus('saving')
+        try {
+          if (!mut.matchDone && (mut.patch || mut.ops?.length) && v2AvailableRef.current !== false) {
+            const res = await fetch(`${API_BASE}/v2/match/${mut.date}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mutationId: mut.id, patch: mut.patch, ops: mut.ops }),
+            })
+            if (res.status === 404) {
+              v2AvailableRef.current = false // 구 Worker: 레거시만 사용
+            } else {
+              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              const data = await res.json()
+              v2AvailableRef.current = true
+              if (mut.date === matchRef.current.date) {
+                matchVersionRef.current = data.version || matchVersionRef.current
+                // 뒤에 쌓인 로컬 변경이 없을 때만 서버 병합 결과를 받아들인다
+                if (queueRef.current.length === 1 && data.match && !dragRef.current) {
+                  const serverMatch = normalizeMatch(data.match, mut.date)
+                  if (JSON.stringify(serverMatch) !== JSON.stringify(matchRef.current)) {
+                    applyState({
+                      roster: rosterRef.current,
+                      match: serverMatch,
+                      quarter: quarterRef.current,
+                      players: playersFromMatch(rosterRef.current, serverMatch, quarterRef.current),
+                    })
+                  }
+                }
+              }
+            }
+          }
+          mut.matchDone = true
+
+          if (!mut.rosterDone && mut.roster && v2AvailableRef.current !== false) {
+            let res = await fetch(`${API_BASE}/v2/roster`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ roster: mut.roster, baseVersion: rosterVersionRef.current }),
+            })
+            if (res.status === 404) {
+              v2AvailableRef.current = false
+            } else if (res.status === 409) {
+              const conflict = await res.json()
+              rosterVersionRef.current = conflict.version || 0
+              // 다른 기기 변경 위에 로컬 명단을 다시 얹어 한 번 재시도
+              res = await fetch(`${API_BASE}/v2/roster`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ roster: mut.roster, baseVersion: rosterVersionRef.current }),
+              })
+              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              const data = await res.json()
+              rosterVersionRef.current = data.version || rosterVersionRef.current
+            } else {
+              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              const data = await res.json()
+              rosterVersionRef.current = data.version || rosterVersionRef.current
+            }
+          }
+          mut.rosterDone = true
+
+          if (!mut.legacyDone) {
+            const res = await fetch(SYNC_API_URL, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ players: mut.players }),
+            })
+            if (!res.ok) throw new Error(`HTTP ${res.status}`)
+            const data = await res.json()
+            if (typeof data.updatedAt === 'number') {
+              lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
+            }
+          }
+          mut.legacyDone = true
+          queueRef.current.shift()
+        } catch {
+          setSyncStatus('error')
+          mut.retries = (mut.retries || 0) + 1
+          if (mut.retries <= 8) {
+            window.clearTimeout(retryTimerRef.current)
+            retryTimerRef.current = window.setTimeout(() => void processQueue(), 2500)
+          }
+          return
+        }
+      }
+      setSyncStatus('synced')
+    } finally {
+      processingRef.current = false
+    }
+  }, [applyState])
+
   useEffect(() => {
     const onOnline = () => {
-      if (!unsavedRef.current) return
-      retryCountRef.current = 0
-      void pushStateRef.current?.(playersRef.current)
+      for (const mut of queueRef.current) mut.retries = 0
+      void processQueue()
     }
     window.addEventListener('online', onOnline)
     return () => window.removeEventListener('online', onOnline)
-  }, [])
+  }, [processQueue])
 
-  // 서버(Cloudflare KV)에 상태 저장
-  // 빠르게 여러 번 바뀌어도 마지막 상태가 최종으로 남도록 전송을 순서대로 처리한다.
-  // 한 번 실패했다고 조용히 끝내지 않고, 잠시 뒤 최신 상태로 다시 보낸다.
-  const pushState = useCallback(
-    (nextPlayers) => {
-      savingCountRef.current += 1
-      setSyncStatus('saving')
-      writeChainRef.current = writeChainRef.current.then(async () => {
-        try {
-          const res = await fetch(SYNC_API_URL, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ players: nextPlayers }),
-          })
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
-          const data = await res.json()
-          if (typeof data.updatedAt === 'number') {
-            lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
-          }
-          unsavedRef.current = false
-          retryCountRef.current = 0
-          window.clearTimeout(retryTimerRef.current)
-          setSyncStatus('synced')
-        } catch {
-          unsavedRef.current = true
-          setSyncStatus('error')
-          scheduleRetry()
-        } finally {
-          savingCountRef.current = Math.max(0, savingCountRef.current - 1)
-        }
-      })
-      return writeChainRef.current
+  const enqueue = useCallback(
+    (mut) => {
+      queueRef.current.push({ id: makeId(), retries: 0, ...mut })
+      void processQueue()
     },
-    [scheduleRetry],
+    [processQueue],
   )
-  pushStateRef.current = pushState
 
-  // 로컬 상태 변경 → 화면 + 서버 동시 반영 (React 상태 갱신 함수 밖에서 계산해 중복 전송 방지)
-  const commitPlayers = useCallback(
-    (updater, { undo = true } = {}) => {
-      const prev = playersRef.current
-      const next = typeof updater === 'function' ? updater(prev) : updater
-      if (!Array.isArray(next) || next === prev) return
+  // 상태 변경 공통 경로: 되돌리기 스냅샷 + 화면 반영 + 동기화 큐
+  const commitApp = useCallback(
+    (next, { undo = true, ops = null, patchOverride } = {}) => {
+      const prev = snapshot()
       if (undo) {
         undoRef.current.push(prev)
         if (undoRef.current.length > 40) undoRef.current.shift()
         setUndoDepth(undoRef.current.length)
       }
-      playersRef.current = next
-      setPlayers(next)
-      void pushState(next)
+      applyState(next)
+      const sameDate = prev.match.date === next.match.date
+      const patch =
+        patchOverride !== undefined
+          ? patchOverride
+          : diffPatch(sameDate ? prev.match : emptyMatch(next.match.date), next.match)
+      const rosterChanged = JSON.stringify(prev.roster) !== JSON.stringify(next.roster)
+      enqueue({
+        date: next.match.date,
+        patch: ops ? null : patch || null,
+        ops: ops || undefined,
+        roster: rosterChanged ? next.roster : null,
+        players: next.players,
+      })
     },
-    [pushState],
+    [applyState, enqueue, snapshot],
+  )
+
+  const commitPlayers = useCallback(
+    (updater, { undo = true } = {}) => {
+      const prevPlayers = playersRef.current
+      const nextPlayers = typeof updater === 'function' ? updater(prevPlayers) : updater
+      if (!Array.isArray(nextPlayers) || nextPlayers === prevPlayers) return
+      const { roster: nextRoster, match: nextMatch } = applyPlayersToRecord(
+        rosterRef.current,
+        matchRef.current,
+        nextPlayers,
+        quarterRef.current,
+      )
+      commitApp(
+        { roster: nextRoster, match: nextMatch, quarter: quarterRef.current, players: nextPlayers },
+        { undo },
+      )
+    },
+    [commitApp],
   )
 
   const undo = useCallback(() => {
     const prev = undoRef.current.pop()
     setUndoDepth(undoRef.current.length)
     if (!prev) return
-    playersRef.current = prev
-    setPlayers(prev)
-    void pushState(prev)
+    commitApp(prev, { undo: false })
     showToast('되돌렸습니다')
-  }, [pushState, showToast])
+  }, [commitApp, showToast])
 
-  // 밴드 투표(캡처 OCR / 붙여넣기) 결과를 곷바로 명단에 적용한다.
-  // 미리보기 없이 반영하고, 잘못되면 기존 되돌리기(Undo)로 원복한다.
   const applyRosterImport = useCallback(
     (parsed, source = '캡처') => {
       const { next, stats } = buildImportPlan(playersRef.current, parsed)
@@ -213,58 +377,165 @@ export default function App() {
     [commitPlayers, showToast],
   )
 
-  // 최초 로드 및 2초 주기 서버 상태 폴링
-  useEffect(() => {
-    let active = true
+  // ---- 초기 로드 + 폴링 ----
+  const adoptServer = useCallback(
+    (nextRoster, nextMatch) => {
+      applyState({
+        roster: nextRoster,
+        match: nextMatch,
+        quarter: quarterRef.current,
+        players: playersFromMatch(nextRoster, nextMatch, quarterRef.current),
+      })
+      undoRef.current = []
+      setUndoDepth(0)
+    },
+    [applyState],
+  )
 
-    const pullState = async (force = false) => {
-      if (!force && (document.hidden || dragRef.current || savingCountRef.current > 0)) {
+  const initSync = useCallback(async () => {
+    const today = todayKey()
+    try {
+      const [rosterRes, matchRes] = await Promise.all([
+        fetch(`${API_BASE}/v2/roster`, { cache: 'no-store' }),
+        fetch(`${API_BASE}/v2/match/${today}`, { cache: 'no-store' }),
+      ])
+      if (rosterRes.status === 404 || matchRes.status === 404) {
+        v2AvailableRef.current = false
+        throw new Error('v2 unavailable')
+      }
+      if (!rosterRes.ok || !matchRes.ok) throw new Error('v2 load failed')
+      v2AvailableRef.current = true
+      const rosterData = await rosterRes.json()
+      const matchData = await matchRes.json()
+      rosterVersionRef.current = rosterData.version || 0
+      matchVersionRef.current = matchData.version || 0
+
+      if (rosterData.roster && matchData.match) {
+        adoptServer(normalizeRoster(rosterData.roster), normalizeMatch(matchData.match, today))
+        setSyncStatus('synced')
         return
       }
+      // 마이그레이션: 기존 /state players에서 명단+오늘 경기 생성
+      const legacyRes = await fetch(SYNC_API_URL, { cache: 'no-store' })
+      const legacy = legacyRes.ok ? await legacyRes.json() : { players: null }
+      const migrated = Array.isArray(legacy.players) && legacy.players.length
+        ? migrateLegacy(legacy.players, today)
+        : { roster: rosterRef.current, match: matchRef.current }
+      const nextRoster = rosterData.roster ? normalizeRoster(rosterData.roster) : migrated.roster
+      const nextMatch = matchData.match ? normalizeMatch(matchData.match, today) : migrated.match
+      if (!rosterData.roster) {
+        const res = await fetch(`${API_BASE}/v2/roster`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roster: nextRoster, baseVersion: 0 }),
+        })
+        if (res.ok) rosterVersionRef.current = (await res.json()).version || 1
+      }
+      if (!matchData.match) {
+        const res = await fetch(`${API_BASE}/v2/match/${today}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ match: nextMatch, baseVersion: 0 }),
+        })
+        if (res.ok) matchVersionRef.current = (await res.json()).version || 1
+      }
+      adoptServer(nextRoster, nextMatch)
+      setSyncStatus('synced')
+    } catch {
+      // 구 Worker거나 오프라인: 레거시 상태로 동작하고 폴링에서 재시도
       try {
         const res = await fetch(SYNC_API_URL, { cache: 'no-store' })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        if (res.ok) {
+          const data = await res.json()
+          if (Array.isArray(data.players) && data.players.length) {
+            lastSyncedAtRef.current = data.updatedAt || 0
+            const normalized = normalizeToHalfCourt(normalizePlayers(data.players))
+            if (v2AvailableRef.current === false) {
+              const { roster: r, match: m } = migrateLegacy(normalized.players, today)
+              adoptServer(r, m)
+            }
+          }
+          setSyncStatus(v2AvailableRef.current === false ? 'synced' : 'error')
+          return
+        }
+      } catch {
+        // 아래 오류 표시로
+      }
+      setSyncStatus('error')
+    }
+  }, [adoptServer])
+
+  const pullState = useCallback(async () => {
+    if (document.hidden || dragRef.current || queueRef.current.length || processingRef.current) return
+    if (v2AvailableRef.current === null) {
+      await initSync()
+      return
+    }
+    try {
+      if (v2AvailableRef.current) {
+        const date = matchRef.current.date
+        const [rosterRes, matchRes] = await Promise.all([
+          fetch(`${API_BASE}/v2/roster`, { cache: 'no-store' }),
+          fetch(`${API_BASE}/v2/match/${date}`, { cache: 'no-store' }),
+        ])
+        if (!rosterRes.ok || !matchRes.ok) throw new Error('poll failed')
+        const rosterData = await rosterRes.json()
+        const matchData = await matchRes.json()
+        let nextRoster = rosterRef.current
+        let nextMatch = matchRef.current
+        let changed = false
+        if (rosterData.roster && (rosterData.version || 0) > rosterVersionRef.current) {
+          rosterVersionRef.current = rosterData.version
+          nextRoster = normalizeRoster(rosterData.roster)
+          changed = true
+        }
+        if (matchData.match && (matchData.version || 0) > matchVersionRef.current) {
+          matchVersionRef.current = matchData.version
+          nextMatch = normalizeMatch(matchData.match, date)
+          changed = true
+        }
+        if (changed && !dragRef.current && !queueRef.current.length) {
+          adoptServer(nextRoster, nextMatch)
+        }
+      } else {
+        const res = await fetch(SYNC_API_URL, { cache: 'no-store' })
+        if (!res.ok) throw new Error('poll failed')
         const data = await res.json()
-        if (!active) return
         if (
           Array.isArray(data.players) &&
-          data.players.length > 0 &&
+          data.players.length &&
           typeof data.updatedAt === 'number' &&
           data.updatedAt > lastSyncedAtRef.current
         ) {
           lastSyncedAtRef.current = data.updatedAt
-          const normalized = normalizeToHalfCourt(normalizePlayers(data.players))
-          playersRef.current = normalized.players
-          setPlayers(normalized.players)
-          undoRef.current = []
-          setUndoDepth(0)
-          // 예전 풀코트 좌표나 예전 '용병' 그룹을 정리했다면 서버 상태도 새 기준으로 맞춰 둔다
-          const reshaped = JSON.stringify(normalized.players) !== JSON.stringify(data.players)
-          if (normalized.changed || reshaped) void pushState(normalized.players)
-        }
-        if (savingCountRef.current === 0 && !unsavedRef.current) {
-          setSyncStatus('synced')
-        }
-      } catch {
-        if (active && savingCountRef.current === 0 && !unsavedRef.current) {
-          setSyncStatus('error')
+          const normalized = normalizeToHalfCourt(normalizePlayers(data.players)).players
+          const { roster: r, match: m } = applyPlayersToRecord(
+            rosterRef.current,
+            matchRef.current,
+            normalized,
+            quarterRef.current,
+          )
+          adoptServer(r, m)
         }
       }
+      if (!queueRef.current.length) setSyncStatus('synced')
+    } catch {
+      if (!queueRef.current.length) setSyncStatus('error')
     }
+  }, [adoptServer, initSync])
 
-    void pullState(true)
-    const timer = window.setInterval(() => void pullState(false), POLL_INTERVAL_MS)
+  useEffect(() => {
+    void initSync()
+    const timer = window.setInterval(() => void pullState(), POLL_INTERVAL_MS)
     const onVisible = () => {
-      if (!document.hidden) void pullState(true)
+      if (!document.hidden) void pullState()
     }
     document.addEventListener('visibilitychange', onVisible)
-
     return () => {
-      active = false
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [pushState])
+  }, [initSync, pullState])
 
   // 현재 포인터 좌표가 어느 드롭 영역 위인지 판정
   const zoneAt = useCallback((clientX, clientY) => {
@@ -530,37 +801,195 @@ export default function App() {
     setDrag(next)
   }
 
+  const switchQuarter = (nextQuarter) => {
+    if (nextQuarter === quarterRef.current) return
+    applyState({
+      roster: rosterRef.current,
+      match: matchRef.current,
+      quarter: nextQuarter,
+      players: playersFromMatch(rosterRef.current, matchRef.current, nextQuarter),
+    })
+  }
+
+  const switchDate = async (date) => {
+    if (!isValidDateKey(date) || date === matchRef.current.date) return
+    let nextMatch = matchesCacheRef.current[date] || null
+    if (v2AvailableRef.current) {
+      try {
+        const res = await fetch(`${API_BASE}/v2/match/${date}`, { cache: 'no-store' })
+        if (!res.ok) throw new Error('load failed')
+        const data = await res.json()
+        matchVersionRef.current = data.version || 0
+        nextMatch = data.match ? normalizeMatch(data.match, date) : emptyMatch(date)
+      } catch {
+        showToast('그 날짜 기록을 불러오지 못했습니다')
+        return
+      }
+    }
+    if (!nextMatch) nextMatch = emptyMatch(date)
+    undoRef.current = []
+    setUndoDepth(0)
+    applyState({
+      roster: rosterRef.current,
+      match: nextMatch,
+      quarter: 0,
+      players: playersFromMatch(rosterRef.current, nextMatch, 0),
+    })
+    showToast(`${date} 경기로 바꿨습니다`)
+  }
+
+  const changeOpponent = (opponent) => {
+    const nextMatch = { ...matchRef.current, opponent }
+    commitApp({
+      roster: rosterRef.current,
+      match: nextMatch,
+      quarter: quarterRef.current,
+      players: playersRef.current,
+    })
+  }
+
+  const changeStat = (id, field, delta) => {
+    const q = quarterRef.current
+    const cur = matchRef.current.quarters[q].stats[id]?.[field] || 0
+    if (delta < 0 && cur <= 0) {
+      showToast('이미 0이에요')
+      return
+    }
+    const nextMatch = normalizeMatch(matchRef.current, matchRef.current.date)
+    const stats = { ...(nextMatch.quarters[q].stats[id] || { g: 0, a: 0 }) }
+    stats[field] = Math.max(0, Math.min(99, cur + delta))
+    if (stats.g || stats.a) nextMatch.quarters[q].stats[id] = stats
+    else delete nextMatch.quarters[q].stats[id]
+    commitApp(
+      { roster: rosterRef.current, match: nextMatch, quarter: q, players: playersRef.current },
+      { ops: [{ type: 'stat', quarter: q, playerId: id, field, delta }] },
+    )
+  }
+
+  const changeOpponentScore = (delta) => {
+    const q = quarterRef.current
+    const cur = matchRef.current.quarters[q].opponentScore || 0
+    if (delta < 0 && cur <= 0) {
+      showToast('이미 0이에요')
+      return
+    }
+    const nextMatch = normalizeMatch(matchRef.current, matchRef.current.date)
+    nextMatch.quarters[q].opponentScore = Math.max(0, Math.min(99, cur + delta))
+    commitApp(
+      { roster: rosterRef.current, match: nextMatch, quarter: q, players: playersRef.current },
+      { ops: [{ type: 'opponentScore', quarter: q, delta }] },
+    )
+  }
+
+  // 출전 숫자 탭: 자동 → 교체 0.5 → 0 → 1 → 자동 순환
+  const cyclePlay = (id) => {
+    const q = quarterRef.current
+    const nextMatch = normalizeMatch(matchRef.current, matchRef.current.date)
+    const override = nextMatch.quarters[q].playOverride
+    const name = rosterRef.current.find((r) => r.id === id)?.name || id
+    if (override[id] == null) override[id] = 0.5
+    else if (override[id] === 0.5) override[id] = 0
+    else if (override[id] === 0) override[id] = 1
+    else delete override[id]
+    commitApp({
+      roster: rosterRef.current,
+      match: nextMatch,
+      quarter: q,
+      players: playersRef.current,
+    })
+    showToast(
+      override[id] == null
+        ? `${name} · ${q + 1}Q 출전 자동`
+        : `${name} · ${q + 1}Q 출전 ${override[id]}${override[id] === 0.5 ? ' (교체)' : ''}`,
+    )
+  }
+
+  const copyPrevQuarter = () => {
+    const q = quarterRef.current
+    if (q === 0) {
+      showToast('1쿼터는 이전 쿼터가 없어요')
+      return
+    }
+    const prevPositions = matchRef.current.quarters[q - 1].positions
+    if (!Object.keys(prevPositions).length) {
+      showToast('이전 쿼터 배치가 없어요. 현재 배치는 그대로 둡니다')
+      return
+    }
+    const nextMatch = normalizeMatch(matchRef.current, matchRef.current.date)
+    nextMatch.quarters[q].positions = Object.fromEntries(
+      Object.entries(prevPositions)
+        .filter(([id]) => nextMatch.attendance[id] != null)
+        .map(([id, pos]) => [id, { ...pos }]),
+    )
+    commitApp({
+      roster: rosterRef.current,
+      match: nextMatch,
+      quarter: q,
+      players: playersFromMatch(rosterRef.current, nextMatch, q),
+    })
+    showToast(`${q}쿼터 배치를 ${q + 1}쿼터로 복사했습니다`)
+  }
+
   const clearPitch = () => {
     if (!playersRef.current.some((p) => p.pos)) {
       showToast('작전판이 이미 비어 있습니다')
       return
     }
     commitPlayers((prev) => prev.map((p) => (p.pos ? { ...p, pos: null } : p)))
-    showToast('작전판을 비웠습니다')
+    showToast(`${quarterRef.current + 1}쿼터 작전판을 비웠습니다`)
+  }
+
+  const resetMatch = () => {
+    const ok = window.confirm(
+      `${matchRef.current.date} 경기의 출석·배치·점수·골/어시 기록을 모두 지웁니다. 되돌리기로 복구할 수 있어요. 계속할까요?`,
+    )
+    if (!ok) return
+    const nextMatch = emptyMatch(matchRef.current.date)
+    commitApp({
+      roster: rosterRef.current,
+      match: nextMatch,
+      quarter: 0,
+      players: playersFromMatch(rosterRef.current, nextMatch, 0),
+    })
+    showToast('이 경기를 초기화했습니다')
   }
 
   const resetAll = () => {
-    const ok = window.confirm('명단을 처음 상태로 되돌립니다. 추가한 말은 사라집니다. 계속할까요?')
+    const ok = window.confirm('명단을 처음 상태로 되돌립니다. 추가한 말은 숨김 처리됩니다. 계속할까요?')
     if (!ok) return
     commitPlayers(createInitialPlayers())
     showToast('초기 명단으로 되돌렸습니다')
   }
 
   const addPlayer = (rawName, isGuest) => {
-    const name = String(rawName || '').trim().slice(0, MAX_NAME_LENGTH)
-    if (!name) {
+    const names = String(rawName || '')
+      .split(',')
+      .map((s) => s.trim().slice(0, MAX_NAME_LENGTH))
+      .filter(Boolean)
+    if (!names.length) {
       showToast('이름을 입력해 주세요')
       return false
     }
-    if (playersRef.current.some((p) => p.name === name)) {
-      showToast(`'${name}' 은(는) 이미 명단에 있습니다`)
+    const existing = new Set(rosterRef.current.map((r) => r.name))
+    const fresh = [...new Set(names)].filter((n) => !existing.has(n))
+    if (!fresh.length) {
+      showToast('이미 명단에 있는 이름이에요')
       return false
     }
     commitPlayers((prev) => [
       ...prev,
-      { id: makeId(), name, group: GROUP.ATTENDING, guest: Boolean(isGuest), pos: null },
+      ...fresh.map((name) => ({
+        id: makeId(),
+        name,
+        group: GROUP.ATTENDING,
+        guest: Boolean(isGuest),
+        pos: null,
+      })),
     ])
-    showToast(`${name} 추가 · 참석 명단`)
+    const skipped = names.length - fresh.length
+    showToast(
+      `${fresh.join(', ')} 추가 · 참석 명단${skipped ? ` (중복 ${skipped}명 제외)` : ''}`,
+    )
     return true
   }
 
@@ -570,7 +999,7 @@ export default function App() {
       showToast('이름을 입력해 주세요')
       return false
     }
-    if (playersRef.current.some((p) => p.id !== id && p.name === name)) {
+    if (rosterRef.current.some((r) => r.id !== id && r.name === name)) {
       showToast(`'${name}' 은(는) 이미 명단에 있습니다`)
       return false
     }
@@ -579,30 +1008,50 @@ export default function App() {
     return true
   }
 
+  // 삭제 = 숨김(은퇴). 과거 경기 통계의 이름은 그대로 남는다.
   const deletePlayer = (player) => {
-    const ok = window.confirm(`'${player.name}' 말을 명단에서 뺍니다. 계속할까요?`)
+    const ok = window.confirm(
+      `'${player.name}' 말을 명단에서 숨깁니다. 과거 기록은 남고, 선수 관리에서 복원할 수 있어요. 계속할까요?`,
+    )
     if (!ok) return
     commitPlayers((prev) => prev.filter((p) => p.id !== player.id))
-    showToast(`${player.name} 삭제`)
+    showToast(`${player.name} 숨김 처리`)
   }
 
-  const capture = async () => {
-    if (capturing) return
-    setCapturing(true)
-    try {
-      await saveBoardImage(pitchRef.current, playersRef.current)
-      showToast('이미지로 저장했습니다')
-    } catch {
-      showToast('이미지 저장에 실패했습니다')
-    } finally {
-      setCapturing(false)
-    }
+  const restorePlayer = (hidden) => {
+    commitPlayers((prev) => [
+      ...prev,
+      { id: hidden.id, name: hidden.name, guest: hidden.guest, group: GROUP.ABSENT, pos: null },
+    ])
+    showToast(`${hidden.name} 복원 · 불참 명단`)
   }
+
+  const loadYearMatches = useCallback(async (year) => {
+    if (v2AvailableRef.current) {
+      const res = await fetch(`${API_BASE}/v2/matches?year=${year}`, { cache: 'no-store' })
+      if (!res.ok) throw new Error('load failed')
+      const data = await res.json()
+      const list = (data.matches || []).map((entry) =>
+        normalizeMatch(entry.match || entry, (entry.match || entry).date),
+      )
+      // 현재 경기는 로컬 최신본으로 덮는다
+      const cur = matchRef.current
+      if (cur.date.startsWith(`${year}-`)) {
+        const idx = list.findIndex((m) => m.date === cur.date)
+        if (idx >= 0) list[idx] = cur
+        else list.push(cur)
+      }
+      return list
+    }
+    return Object.values(matchesCacheRef.current).filter((m) => m.date.startsWith(`${year}-`))
+  }, [])
 
   const totals = useMemo(() => countGroups(players), [players])
   const onPitchCount = totals.onPitch
   const countClass =
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
+  const orderMap = useMemo(() => buildOrderMap(match), [match])
+  const hiddenPlayers = useMemo(() => roster.filter((r) => r.hidden), [roster])
 
   const draggedPlayer = drag ? players.find((p) => p.id === drag.id) : null
   const dropPoint = (() => {
@@ -638,11 +1087,9 @@ export default function App() {
             <strong className="counter-num">{onPitchCount}</strong>
             <span className="counter-unit">/ {FIELD_TARGET}명</span>
           </span>
-          {syncStatus !== 'synced' && (
-            <span className={`sync-badge sync-${syncStatus}`} data-sync={syncStatus}>
-              {SYNC_LABEL[syncStatus]}
-            </span>
-          )}
+          <span className={`sync-badge sync-${syncStatus}`} data-sync={syncStatus}>
+            {SYNC_LABEL[syncStatus]}
+          </span>
         </div>
 
         <div className="actions">
@@ -654,8 +1101,8 @@ export default function App() {
             data-testid="import-open"
           >
             <span className="icon" aria-hidden="true">📷</span>
-            <span className="btn-label">명단 업로드</span>
-            <span className="btn-label-short">명단</span>
+            <span className="btn-label btn-label-import">명단 업로드</span>
+            <span className="btn-label-short btn-label-import-short">명단</span>
           </button>
           <button
             type="button"
@@ -695,17 +1142,39 @@ export default function App() {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => { setMenuOpen(false); void capture() }}
-                  disabled={capturing}
+                  onClick={() => { setMenuOpen(false); setShareOpen(true) }}
                 >
-                  ⤓ 이미지 저장
+                  ⤓ 이미지 저장 · 공유
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { setMenuOpen(false); copyPrevQuarter() }}
+                  disabled={quarter === 0}
+                >
+                  ⧉ 이전 쿼터 복사
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => { setMenuOpen(false); clearPitch() }}
                 >
-                  ⌫ 필드 비우기
+                  ⌫ 필드 비우기 ({quarter + 1}Q)
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { setMenuOpen(false); setStatsOpen(true) }}
+                >
+                  ▦ 시즌 통계
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="danger"
+                  onClick={() => { setMenuOpen(false); resetMatch() }}
+                >
+                  ⟲ 이 경기 초기화
                 </button>
                 <button
                   type="button"
@@ -722,6 +1191,13 @@ export default function App() {
       </header>
 
       <main className="pitch-area">
+        <MatchStrip
+          match={match}
+          quarter={quarter}
+          onQuarter={switchQuarter}
+          onDate={switchDate}
+          onOpponent={changeOpponent}
+        />
         <Pitch
           pitchRef={pitchRef}
           players={players}
@@ -732,6 +1208,7 @@ export default function App() {
           dropPoint={dropPoint}
           landedId={landedId}
           onPointerDown={startDrag}
+          orderMap={orderMap}
         />
       </main>
 
@@ -743,24 +1220,68 @@ export default function App() {
         hoverZone={hoverZone}
         onPointerDown={startDrag}
         landedId={landedId}
-      />
+        orderMap={orderMap}
+      >
+        <RecordPanel
+          match={match}
+          roster={roster}
+          quarter={quarter}
+          onStat={changeStat}
+          onOpponentScore={changeOpponentScore}
+          onPlayCycle={cyclePlay}
+          onOpenStats={() => setStatsOpen(true)}
+        />
+      </Bench>
 
       {draggedPlayer && drag?.moved && drag.mode === 'drag' && (
-        <Token player={draggedPlayer} floating style={{ left: drag.clientX, top: drag.clientY }} />
+        <Token
+          player={draggedPlayer}
+          floating
+          order={orderMap[draggedPlayer.id]}
+          style={{ left: drag.clientX, top: drag.clientY }}
+        />
       )}
 
       {rosterOpen && (
         <RosterDialog
           players={players}
+          hiddenPlayers={hiddenPlayers}
           onAdd={addPlayer}
           onRename={renamePlayer}
           onDelete={deletePlayer}
+          onRestore={restorePlayer}
           onClose={() => setRosterOpen(false)}
         />
       )}
 
       {importOpen && (
         <RosterImportDialog onApply={applyRosterImport} onClose={() => setImportOpen(false)} />
+      )}
+
+      {shareOpen && (
+        <ShareDialog
+          match={match}
+          roster={roster}
+          quarter={quarter}
+          pitchRef={pitchRef}
+          players={players}
+          onClose={() => setShareOpen(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {statsOpen && (
+        <StatsDialog
+          roster={roster}
+          currentDate={match.date}
+          loadYear={loadYearMatches}
+          onOpenMatch={(date) => {
+            setStatsOpen(false)
+            void switchDate(date)
+          }}
+          onClose={() => setStatsOpen(false)}
+          showToast={showToast}
+        />
       )}
 
       {toast && <div className="toast">{toast}</div>}
