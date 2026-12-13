@@ -1014,7 +1014,7 @@ body,
 /* ---------------- 태블릿 / 좁은 화면 ---------------- */
 @media (max-width: 1024px) and (min-width: 861px) {
   .app {
-    grid-template-columns: 268px minmax(0, 1fr);
+    grid-template-columns: 296px minmax(0, 1fr);
   }
   .action-btn .btn-label {
     display: none;
@@ -1575,6 +1575,17 @@ body,
 }
 .record-table .cur { background: rgba(47, 111, 240, 0.16); }
 .record-table .sum { font-weight: 800; color: #fff; }
+/* 참석자별 기록: 데스크톱·태블릿의 좁은 벤치에서도 −/+ 버튼이 잘리지 않게 고정 배치 */
+.record-table.players { table-layout: fixed; }
+.record-table.players thead th:first-child { width: 32%; }
+.record-table.players thead th:nth-child(2) { width: 17%; }
+.record-table.players thead th:nth-child(3),
+.record-table.players thead th:nth-child(4) { width: 25.5%; }
+.record-table.players th,
+.record-table.players td { padding-left: 2px; padding-right: 2px; }
+.record-table.players .stat-ctrl { gap: 3px; }
+.record-table.players .stat-btn { width: 22px; height: 22px; }
+.record-table.players .chip { font-size: 9px; padding: 0 4px; margin-left: 3px; }
 .att-order {
   display: inline-grid;
   place-items: center;
