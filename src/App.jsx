@@ -150,15 +150,16 @@ function loadLocalState() {  const today = todayKey()
         if (isValidDateKey(date)) matches[date] = normalizeMatch(m, date)
       }
       if (roster.length) {
+        const hasTodayCache = Boolean(matches[today])
         const match = matches[today] || emptyMatch(today)
-        return { roster, match, matches, quarter: 0 }
+        return { roster, match, matches, quarter: 0, hasTodayCache }
       }
     }
   } catch {
     // 캐시 손상 시 기존 상태로 마이그레이션
   }
   const { roster, match } = migrateLegacy(loadPlayers(), today)
-  return { roster, match, matches: { [today]: match }, quarter: 0 }
+  return { roster, match, matches: { [today]: match }, quarter: 0, hasTodayCache: false }
 }
 
 export default function App() {
@@ -1718,6 +1719,7 @@ export default function App() {
         recordedIds={recordedIds}
         orderEdit={orderEdit}
         onToggleOrderEdit={toggleOrderEdit}
+        loading={syncStatus === 'connecting' && !initial.hasTodayCache}
       >
         <RecordPanel
           match={match}

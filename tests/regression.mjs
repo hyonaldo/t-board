@@ -1504,6 +1504,47 @@ async function issue23Goalkeeper(browser) {
   const toast = await toastText(noGk.page)
   check('#23 GK 자리 배치 안내 토스트', toast.includes('GK 자리'), toast)
   await noGk.context.close()
+
+  // #30: 첫 진입 시 동기화 전 '참석 0명 / 빈 명단' 플래시 대신 스켈레톤·로딩 표시
+  const slowCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const slowPage = await slowCtx.newPage()
+  const slowErrors = []
+  slowPage.on('pageerror', (e) => slowErrors.push(String(e)))
+  const slowSeed = [
+    { id: 's1', name: '김동기', group: 'attending', pos: null },
+    { id: 's2', name: '이로딩', group: 'attending', pos: null },
+    { id: 's3', name: '박불참', group: 'absent', pos: null },
+  ]
+  const slowV2 = seedToV2(slowSeed)
+  let releaseSync
+  const syncGate = new Promise((r) => { releaseSync = r })
+  await slowPage.route(SYNC_PATTERN, async (route) => {
+    await syncGate
+    const url = new URL(route.request().url())
+    const json = (body) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    if (url.pathname === '/v2/roster') return json({ roster: slowV2.roster, version: 1, updatedAt: 1000 })
+    if (url.pathname.startsWith('/v2/match/')) return json({ match: slowV2.match, version: 1, updatedAt: 1000 })
+    if (url.pathname === '/state') return json({ players: slowSeed, updatedAt: 1000 })
+    return json({ ok: true })
+  })
+  await slowPage.goto(BASE_URL, { waitUntil: 'domcontentloaded' })
+  await slowPage.locator('.bench[data-loading="true"]').waitFor({ timeout: 5000 })
+  const attendingTextLoading = await slowPage.locator('[data-zone="attending"]').innerText()
+  const skeletonCount = await slowPage.locator('[data-zone="attending"] .token-skeleton').count()
+  check('#30 첫 진입 동기화 전 스켈레톤 표시', skeletonCount > 0, `skeleton=${skeletonCount}`)
+  check('#30 첫 진입 동기화 전 불러오는 중 표시', attendingTextLoading.includes('불러오는 중...'), attendingTextLoading)
+  check('#30 첫 진입 동기화 전 0명·빈 명단 미노출',
+    !attendingTextLoading.includes('0명') && !attendingTextLoading.includes('참석 명단이 비었습니다'),
+    attendingTextLoading)
+  releaseSync()
+  await slowPage.locator('.sync-badge[data-sync="synced"]').waitFor({ timeout: 5000 })
+  await slowPage.locator('[data-zone="attending"] [data-player-id="s1"]').waitFor({ timeout: 5000 })
+  check('#30 동기화 완료 후 스켈레톤 해제 및 실제 명단 표시',
+    (await slowPage.locator('.token-skeleton').count()) === 0 &&
+    (await slowPage.locator('[data-zone="attending"] [data-player-id="s2"]').count()) === 1)
+  check('#30 페이지 에러 없음', slowErrors.length === 0, slowErrors.join(' | '))
+  await slowCtx.close()
 }
 
 // ===========================================================================

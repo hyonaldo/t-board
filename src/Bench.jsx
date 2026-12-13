@@ -24,6 +24,8 @@ function Group({
   warnOf = null,
   orderEdit = false,
   headerAction = null,
+  loading = false,
+  skeletonCount = 6,
 }) {
   const hover = hoverZone === zoneKey
   const accepts = canAccept ? canAccept() : true
@@ -46,17 +48,21 @@ function Group({
 
   return (
     <section
-      className={`group ${hover && accepts ? 'drop-hover' : ''} ${hover && !accepts ? 'drop-blocked' : ''} ${orderEdit ? 'is-order-edit' : ''}`}
+      className={`group ${hover && accepts ? 'drop-hover' : ''} ${hover && !accepts ? 'drop-blocked' : ''} ${orderEdit ? 'is-order-edit' : ''} ${loading ? 'is-loading' : ''}`}
       ref={zoneRef}
       data-zone={zoneKey}
       data-order-edit={orderEdit ? 'true' : undefined}
+      data-loading={loading ? 'true' : undefined}
+      aria-busy={loading ? 'true' : undefined}
       aria-label={title}
     >
       <div className="group-head">
         <span className={`dot ${dotClass}`} />
         <h2>{title}</h2>
-        {headerAction}
-        {hover && accepts && dragging?.moved ? (
+        {!loading && headerAction}
+        {loading ? (
+          <span className="badge badge-loading">불러오는 중...</span>
+        ) : hover && accepts && dragging?.moved ? (
           <span className="drop-chip">놓으면 {title}</span>
         ) : (
           <span className="badge">
@@ -66,7 +72,11 @@ function Group({
         )}
       </div>
       <div className="token-grid">
-        {sorted.length === 0 ? (
+        {loading ? (
+          Array.from({ length: skeletonCount }, (_, i) => (
+            <span key={i} className="token-skeleton" aria-hidden="true" />
+          ))
+        ) : sorted.length === 0 ? (
           <p className="group-empty">{emptyText}</p>
         ) : (
           cells
@@ -89,6 +99,7 @@ export default function Bench({
   recordedIds,
   orderEdit = false,
   onToggleOrderEdit = null,
+  loading = false,
   children,
 }) {
   const bench = (group) => players.filter((p) => !p.pos && p.group === group)
@@ -113,7 +124,12 @@ export default function Bench({
   const energyOf = (id) => Math.max(0, Math.min(4, 4 - Number(badgeMap[id] || 0)))
 
   return (
-    <aside className="bench" aria-label="선수 명단">
+    <aside
+      className="bench"
+      aria-label="선수 명단"
+      data-loading={loading ? 'true' : undefined}
+      aria-busy={loading ? 'true' : undefined}
+    >
       <Group
         zoneKey="attending"
         title="참석"
@@ -135,6 +151,8 @@ export default function Bench({
         badgeOf={orderOf}
         energyOf={energyOf}
         orderEdit={orderEdit}
+        loading={loading}
+        skeletonCount={6}
         headerAction={
           onToggleOrderEdit ? (
             <button
@@ -167,6 +185,8 @@ export default function Bench({
         landedId={landedId}
         badgeKind="play"
         warnOf={warnOf}
+        loading={loading}
+        skeletonCount={4}
       />
       {children}
     </aside>

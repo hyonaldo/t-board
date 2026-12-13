@@ -379,6 +379,27 @@ body,
   padding: 4px 2px;
 }
 
+.badge-loading {
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.token-skeleton {
+  --token-size: clamp(42px, 4.6vmin, 54px);
+  width: var(--token-size);
+  height: var(--token-size);
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1.5px solid rgba(148, 163, 184, 0.22);
+  animation: skeleton-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+
 .bench-note {
   margin-top: auto;
   padding: 6px 4px 2px;
