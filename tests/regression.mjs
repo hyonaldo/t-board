@@ -227,6 +227,8 @@ async function makePage(browser, { viewport, seed, hasTouch = false, legacyOnly 
           return json({ ok: true, match: cur.match, version: cur.version, updatedAt: Date.now(), deduped: true })
         }
         if (body.mutationId) store.mutationIds.add(body.mutationId)
+        // 실제 Worker 계약: baseVersion 이 서버보다 뒤처지면 병합하고 conflicted 로 알린다(#20)
+        const conflicted = typeof body.baseVersion === 'number' && body.baseVersion < cur.version
         let match = body.patch ? deepMerge(cur.match, body.patch) : cur.match
         for (const op of body.ops || []) {
           const q = match.quarters[op.quarter]
@@ -241,7 +243,7 @@ async function makePage(browser, { viewport, seed, hasTouch = false, legacyOnly 
         }
         const next = { match, version: cur.version + 1 }
         store.matches.set(date, next)
-        return json({ ok: true, match: next.match, version: next.version, updatedAt: Date.now(), deduped: false })
+        return json({ ok: true, match: next.match, version: next.version, updatedAt: Date.now(), deduped: false, conflicted })
       }
     }
     return json({ error: 'Not Found' }, 404)
@@ -308,10 +310,27 @@ async function desktopTests(browser) {
   const attendingOrder = await page.$$eval('[data-zone="attending"] .token', (els) =>
     els.map((e) => e.getAttribute('data-player-id')),
   )
+  // 2026-12-13 변경: 참석 명단은 '도착(출석) 순서'로 놓이고, 말 위 숫자가 그 순번이다.
+  // (불참 영역은 기존대로 용병→이름순 정렬)
   check(
-    '정렬: 용병 맨 앞(용병끼리 이름순) → 일반 이름순',
-    JSON.stringify(attendingOrder) === JSON.stringify(['g1', 'g2', 'g10', 'a1', 'a2']),
+    '정렬: 참석 명단은 도착 순서 (불참은 용병→이름순)',
+    JSON.stringify(attendingOrder) === JSON.stringify(['a1', 'a2', 'g2', 'g10', 'g1']),
     `actual=${attendingOrder.join(',')}`,
+  )
+  const orderBadges = await page.$$eval('[data-zone="attending"] .token', (els) =>
+    els.map((e) => [e.getAttribute('data-player-id'), e.getAttribute('data-badge'), e.getAttribute('data-badge-kind')]),
+  )
+  check(
+    '참석 말 도착 순서 1·2·3… (흰 배지)',
+    JSON.stringify(orderBadges) ===
+      JSON.stringify([
+        ['a1', '1', 'order'],
+        ['a2', '2', 'order'],
+        ['g2', '3', 'order'],
+        ['g10', '4', 'order'],
+        ['g1', '5', 'order'],
+      ]),
+    JSON.stringify(orderBadges),
   )
   const guestClass = await page.locator(zoneToken('attending', 'g1')).getAttribute('class')
   check('용병 주황 표시(token-guest)', (guestClass || '').includes('token-guest'), guestClass || '')
@@ -370,15 +389,15 @@ async function desktopTests(browser) {
   })
   check(
     '드래그 중 명단 고정 (자리 표시로 밀리지 않음)',
-    JSON.stringify(cellIds) === JSON.stringify(['g1', 'g2', 'g10', 'a1', 'a2']),
+    JSON.stringify(cellIds) === JSON.stringify(['a2', 'g2', 'g10', 'g1', 'a1']),
     `cells=${cellIds.join(',')}`,
   )
   const orderAfterGuest = await page.$$eval('[data-zone="attending"] .token', (els) =>
     els.map((e) => e.getAttribute('data-player-id')),
   )
   check(
-    '용병 이동 후 정렬 유지 (용병1,2,3,10 → 일반)',
-    JSON.stringify(orderAfterGuest) === JSON.stringify(['g1', 'g2', 'gabs', 'g10', 'a1', 'a2']),
+    '불참→참석 선수는 도착 순서 끝에 붙는다',
+    JSON.stringify(orderAfterGuest) === JSON.stringify(['a2', 'g2', 'g10', 'g1', 'a1', 'gabs']),
     `actual=${orderAfterGuest.join(',')}`,
   )
 
@@ -511,8 +530,11 @@ async function mobileTests(browser) {
   await cdpMobile.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   await sleep(400)
   const orderAfter = await page.$$eval('[data-zone="attending"] .token', (els) => els.map((e) => e.getAttribute('data-player-id')))
-  check('가로 끌기: 명단 고정·말 드래그만', draggingSeen
-    && JSON.stringify(orderBefore) === JSON.stringify(orderAfter), `dragging=${draggingSeen}`)
+  // 캐러셀을 없앴으므로 가로로 끌어도 명단이 스크롤되지 않고 말이 끌린다.
+  // (2026-12-13: 참석 영역 안 드래그는 이제 '도착 순서 이동'이라 순서는 바뀔 수 있다)
+  const sameIds = JSON.stringify([...orderBefore].sort()) === JSON.stringify([...orderAfter].sort())
+  check('가로 끌기: 스크롤 없이 말 드래그(순서 이동)', draggingSeen && sameIds,
+    `dragging=${draggingSeen} before=${orderBefore.join(',')} after=${orderAfter.join(',')}`)
 
   // 세로 드래그로 빼내기: 참석 → 작전판
   await dragTo(page, zoneToken('attending', 'a1'), await pitchPoint(page, 25, 55))
@@ -799,8 +821,10 @@ async function recordTests(browser) {
   // 출전 총합 배지: 아직 안 뛴 선수는 배지 없음, 1Q 배치 선수는 1
   await dragTo(page, zoneToken('absent', 'abs1'), await zoneCenter(page, 'attending'))
   const abs1Badge = await page.locator(zoneToken('attending', 'abs1')).getAttribute('data-badge')
-  const a1Badge = await page.locator(pitchToken('pitch1')).getAttribute('data-badge')
-  check('출전 총합 배지 (미출전 없음 · 1Q 출전=1)', abs1Badge === null && a1Badge === '1', `abs1=${abs1Badge} a1=${a1Badge}`)
+  const pitchEnergy = await page.locator(pitchToken('pitch1')).getAttribute('data-energy')
+  // 참석 명단은 도착 순서(1·2·3…), 작전판은 4칸 에너지 (1Q 출전 = 3칸)
+  check('출전 표시: 참석 도착 순서 · 필드 에너지 3칸', /^\d+$/.test(abs1Badge || '') && pitchEnergy === '3',
+    `abs1=${abs1Badge} energy=${pitchEnergy}`)
   const recordRows = await page.$$eval('.record-table.players tbody tr th', (els) =>
     els.map((e) => ({
       name: e.textContent.replace(/용병/g, '').trim(),
@@ -839,7 +863,9 @@ async function recordTests(browser) {
   await rowA1.locator('.play-btn').click()
   await sleep(250)
   check('교체 들어온 선수 출전 0.5', (await rowA1.locator('.play-btn').innerText()).includes('0.5'))
-  check('출전 총합 배지 갱신 (교체 지정 후 0.5)', (await page.locator(zoneToken('attending', 'a1')).getAttribute('data-badge')) === '0.5')
+  check('말 에너지칸 갱신 (교체 지정 후 0.5 → 3.5칸)',
+    (await page.locator(pitchToken('pitch1')).getAttribute('data-energy')) === '3.5',
+    await page.locator(pitchToken('pitch1')).getAttribute('data-energy'))
   check('교체 0.5 안내 문구', (await page.locator('.record-panel').innerText()).includes('둘 다 0.5'))
 
   // 쿼터 전환: 배치 세트 분리
@@ -1143,6 +1169,558 @@ async function recordSyncTests(browser) {
   await context.close()
 }
 
+// ===========================================================================
+// 오픈 이슈 #16~#23 통합 리그레션
+// ===========================================================================
+
+// #16: 빠르게 연속 배치해도 말이 되돌아가지 않는다
+// 서버 응답을 일부러 늦춰 '저장 중 다음 드래그'가 겹치게 만들고, 그 사이 폴링이
+// 예전 상태를 가져와도 화면이 되돌아가지 않아야 한다.
+async function issue16RapidPlacement(browser) {
+  console.log('\n== #16 연속 빠른 배치 ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(11),
+  })
+  await page.route(SYNC_PATTERN, async (route) => {
+    await sleep(180)
+    await route.fallback()
+  })
+  state.patches.length = 0
+
+  const ids = Array.from({ length: 11 }, (_, i) => `fill${i + 1}`)
+  for (const [i, id] of ids.entries()) {
+    const from = await center(page, zoneToken('attending', id))
+    const target = await pitchPoint(page, 18 + (i % 4) * 20, 58 + Math.floor(i / 4) * 9)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x, from.y - 40, { steps: 2 })
+    await page.mouse.move(target.x, target.y, { steps: 3 })
+    await page.mouse.up()
+  }
+  await sleep(1200)
+  const placed = await page.locator('.pitch .token-on-pitch').count()
+  check('#16 연속 11명 배치: 전부 작전판에', placed === 12, `작전판 ${placed}명(기존 1명 포함)`)
+  const benchIds = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-zone="attending"] .token')].map((el) => el.dataset.playerId),
+  )
+  check('#16 배치한 말이 참석 영역으로 되돌아가지 않음',
+    !benchIds.some((id) => id.startsWith('fill')), `참석 영역: ${benchIds.join(',')}`)
+
+  // 폴링 두 번(4초) 지나도 그대로여야 한다 (예전에는 저장 중 폴링이 되돌렸다)
+  await sleep(4200)
+  const stillPlaced = await page.locator('.pitch .token-on-pitch').count()
+  check('#16 폴링 뒤에도 12명 유지', stillPlaced === 12, `작전판 ${stillPlaced}명`)
+  const serverPositions = state.store.matches.get(todayKey())?.match?.quarters?.[0]?.positions || {}
+  check('#16 서버에도 12명 좌표 저장', Object.keys(serverPositions).length === 12,
+    `서버 ${Object.keys(serverPositions).length}명`)
+  check('#16 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
+// #17: 다른 기기 변경을 알리고, 편집 중이면 잠시 보류했다 반영한다
+async function issue17RemoteChange(browser) {
+  console.log('\n== #17 다른 기기 변경 알림 ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+  })
+  const date = todayKey()
+  const entry = state.store.matches.get(date)
+
+  // 다른 기기가 4Q 상대 점수를 6으로, 상대팀 이름을 바꿔 저장했다
+  entry.match.quarters[3].opponentScore = 6
+  entry.match.opponent = '다른기기FC'
+  entry.version += 1
+  await sleep(2800)
+  const toast = await toastText(page)
+  check('#17 원격 변경 감지 토스트', toast.includes('다른 기기') && toast.includes('4Q 상대 점수 0→6'), toast)
+  const q4 = await page.locator('.quarter-chip').nth(3).innerText()
+  check('#17 원격 변경이 화면에 반영', q4.includes('0:6'), q4)
+  check('#17 상대팀 이름도 반영', (await page.locator('.match-opp').inputValue()) === '다른기기FC')
+
+  // 내가 방금 편집했다면 곧바로 덮지 않고 잠시 보류한다
+  await page.getByRole('button', { name: '상대 점수 더하기' }).click()
+  await sleep(700)
+  // 저장이 끝나면 스텁이 새 항목으로 바꾸므로 최신 항목을 다시 잡는다
+  const entry2 = state.store.matches.get(date)
+  entry2.match.quarters[2].opponentScore = 3
+  entry2.version += 1
+  await sleep(2200)
+  const held = await toastText(page)
+  check('#17 편집 중에는 보류 안내', held.includes('편집 멈추면'), held)
+  const q3DuringHold = await page.locator('.quarter-chip').nth(2).innerText()
+  check('#17 편집 중에는 원격 값을 덮지 않음', !q3DuringHold.includes('0:3'), q3DuringHold)
+
+  // 편집을 멈추면 4초 뒤 자동 반영
+  await sleep(4200)
+  const q3 = await page.locator('.quarter-chip').nth(2).innerText()
+  check('#17 편집을 멈추면 보류했던 변경 반영', q3.includes('0:3'), q3)
+  const done = await toastText(page)
+  check('#17 반영 안내 토스트', done.includes('다른 기기 변경 반영'), done)
+  check('#17 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
+// #18: 기록 영역 −/+ 를 눌러도 패널이 스크롤되지 않는다
+async function issue18RecordScroll(browser) {
+  console.log('\n== #18 기록 영역 스크롤 유지 ==')
+  const { context, page } = await makePage(browser, {
+    viewport: { width: 390, height: 844 },
+    seed: seedPlayers(8),
+    hasTouch: true,
+  })
+  await page.evaluate(() => {
+    const bench = document.querySelector('.bench')
+    bench.scrollTop = bench.scrollHeight
+  })
+  const benchInfo = await page.evaluate(() => {
+    const bench = document.querySelector('.bench')
+    return { top: bench.scrollTop, scrollH: bench.scrollHeight, clientH: bench.clientHeight }
+  })
+  check('#18 모바일: 벤치가 실제로 스크롤됨(전제)', benchInfo.scrollH > benchInfo.clientH + 20, JSON.stringify(benchInfo))
+
+  const btn = page.getByRole('button', { name: '자책/미기록 골 더하기' })
+  await btn.scrollIntoViewIfNeeded()
+  await sleep(120)
+  const before = await page.evaluate(() => document.querySelector('.bench').scrollTop)
+  await btn.click()
+  await sleep(450)
+  const after = await page.evaluate(() => ({
+    top: document.querySelector('.bench').scrollTop,
+    active: document.activeElement?.className || document.activeElement?.tagName || '',
+  }))
+  check('#18 −/+ 뒤에도 벤치 스크롤 위치 유지', Math.abs(after.top - before) <= 2, `${before} → ${after.top}`)
+  check('#18 −/+ 버튼이 포커스를 차지하지 않음', !String(after.active).includes('stat-btn'), String(after.active))
+  const gkRow = await page.locator('.opp-score-row').innerText()
+  check('#18 기록 입력은 정상 동작', gkRow.includes('1'), gkRow.replace(/\n/g, ' '))
+  await context.close()
+}
+
+// #19: 5xx가 이어져도 재시도를 멈추지 않고, 새로고침 뒤에 미전송 변경을 다시 보낸다
+async function issue19RetryAndRestore(browser) {
+  console.log('\n== #19 저장 실패 재시도·유실 방지 ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+  })
+  let failPatches = true
+  let attempts = 0
+  await page.route(/\/v2\/match\//, async (route) => {
+    if (failPatches && route.request().method() === 'PATCH') {
+      attempts += 1
+      return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"forced 500"}' })
+    }
+    return route.fallback()
+  })
+
+  await page.getByRole('button', { name: '자책/미기록 골 더하기' }).click()
+  await sleep(900)
+  check('#19 실패 시 배지가 재시도 중', (await page.locator('.sync-badge').innerText()).includes('재시도'),
+    await page.locator('.sync-badge').innerText())
+  const badgeState = await page.locator('.sync-badge').getAttribute('data-sync')
+  check('#19 배지 상태값 error', badgeState === 'error', String(badgeState))
+  const pendingRaw = await page.evaluate(() => localStorage.getItem('t-board-pending-v1'))
+  check('#19 미전송 변경을 브라우저에 보관', Boolean(pendingRaw && JSON.parse(pendingRaw).length >= 1), String(pendingRaw).slice(0, 80))
+
+  // 8회에서 멈추던 예전 코드와 달리, 계속 재시도한다 (2.5s·3.75s 간격)
+  await sleep(7200)
+  check('#19 재시도가 3회 이상 이어짐', attempts >= 3, `시도 ${attempts}회`)
+
+  // 앱을 다시 열어도(새로고침) 미전송 변경이 남아 있고, 서버가 회복되면 저장된다
+  failPatches = false
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.pitch')
+  await sleep(1800)
+  const m = state.store.matches.get(todayKey())?.match
+  check('#19 새로고침 뒤 미전송 골이 서버에 저장됨', m?.quarters?.[0]?.stats?.__own__?.g === 1,
+    JSON.stringify(m?.quarters?.[0]?.stats || null))
+  const cleared = await page.evaluate(() => localStorage.getItem('t-board-pending-v1'))
+  check('#19 저장 뒤 대기 큐가 비워짐', !cleared, String(cleared))
+  check('#19 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
+// #20: 저장 요청이 버전을 함께 보내고, 서버가 병합하면 화면에 알린다
+async function ISSUE20(browser) {
+  console.log('\n== #20 동시 저장(버전 충돌) ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+  })
+  const date = todayKey()
+  const entry = state.store.matches.get(date)
+  // 다른 기기가 먼저 저장해 서버 버전이 내가 본 버전보다 앞선 상황
+  entry.match.quarters[3].opponentScore = 2
+  entry.version += 1
+  state.patches.length = 0
+
+  await page.getByRole('button', { name: '자책/미기록 골 더하기' }).click()
+  await sleep(1000)
+  const sent = state.patches.filter((p) => p.ops)
+  check('#20 PATCH에 내가 본 버전(baseVersion)을 보냄',
+    sent.length > 0 && sent.every((p) => Number.isInteger(p.baseVersion)),
+    JSON.stringify(sent.map((p) => p.baseVersion)))
+  const toast = await toastText(page)
+  check('#20 다른 기기 변경과 병합됐다고 알림', toast.includes('병합'), toast)
+  const m = state.store.matches.get(date)?.match
+  check('#20 양쪽 변경이 모두 남음', m?.quarters?.[0]?.stats?.__own__?.g === 1 && m.quarters[3].opponentScore === 2,
+    JSON.stringify({ own: m?.quarters?.[0]?.stats, q4: m?.quarters?.[3]?.opponentScore }))
+  await context.close()
+}
+
+// #21: 390px 이하에서 날짜·필드 카운터가 잘리거나 접히지 않는다
+async function issue21MobileHeader(browser) {
+  console.log('\n== #21 모바일 상단 바(390/375/360) ==')
+  for (const width of [390, 375, 360]) {
+    const { context, page } = await makePage(browser, {
+      viewport: { width, height: 844 },
+      seed: seedPlayers(),
+      hasTouch: true,
+    })
+    const info = await page.evaluate(() => {
+      const shortEl = document.querySelector('.match-date-short')
+      const field = document.querySelector('.match-date-field').getBoundingClientRect()
+      const vs = document.querySelector('.match-vs').getBoundingClientRect()
+      const input = document.querySelector('.match-date').getBoundingClientRect()
+      const counter = document.querySelector('.field-counter')
+      const cs = getComputedStyle(counter)
+      const box = counter.getBoundingClientRect()
+      const num = counter.querySelector('.counter-num').getBoundingClientRect()
+      const unit = counter.querySelector('.counter-unit').getBoundingClientRect()
+      return {
+        shortShown: Boolean(shortEl) && getComputedStyle(shortEl).display !== 'none',
+        shortText: shortEl?.textContent?.trim() || '',
+        fieldW: field.width,
+        inputW: input.width,
+        overlapsVs: field.right > vs.left + 1,
+        counterH: box.height,
+        counterLines: cs.whiteSpace,
+        sameLine: Math.abs((num.top + num.height / 2) - (unit.top + unit.height / 2)) < 12,
+        docOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      }
+    })
+    check(`#21 ${width}px 날짜는 MM.DD 표기`, info.shortShown && /^\d{2}\.\d{2}$/.test(info.shortText), JSON.stringify(info))
+    check(`#21 ${width}px 날짜·달력이 겹치지 않고 연도 잘림 없음`, info.fieldW <= 96 && info.fieldW >= 60 && !info.overlapsVs, JSON.stringify(info))
+    check(`#21 ${width}px 필드 카운터 한 줄`, info.counterH <= 30 && info.sameLine && info.counterLines.includes('nowrap'), JSON.stringify(info))
+    check(`#21 ${width}px 가로 넘침 없음`, !info.docOverflow)
+    await context.close()
+  }
+}
+
+// #22: 결과 이미지 미니 작전판에서 말이 겹치지 않는다 (그림 생성 + 파일 저장)
+async function issue22MiniPitch(browser) {
+  console.log('\n== #22 결과 이미지 미니 작전판 ==')
+  const dfX = [15, 40, 60, 85]
+  const seed = [
+    ...['가', '나', '다'].map((n, i) => ({ id: `fw${i}`, name: `공격${n}`, group: 'attending', pos: { x: 30 + i * 20, y: 60 } })),
+    ...['라', '마', '바'].map((n, i) => ({ id: `mf${i}`, name: `미드${n}`, group: 'attending', pos: { x: 25 + i * 25, y: 72 } })),
+    ...['사', '아', '자', '차'].map((n, i) => ({ id: `df${i}`, name: `수비${n}`, group: 'attending', pos: { x: dfX[i], y: 87 } })),
+    { id: 'gk0', name: '골키퍼', group: 'attending', pos: { x: 50, y: 95 } },
+    { id: 'bench1', name: '대기선수', group: 'attending', pos: null },
+  ]
+  const { context, page } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed,
+  })
+  await page.getByRole('button', { name: '더보기' }).click()
+  await page.getByRole('menuitem', { name: /이미지 저장/ }).click()
+  await page.waitForSelector('.share-preview img', { timeout: 15000 })
+  const downloadPromise = page.waitForEvent('download', { timeout: 15000 }).catch(() => null)
+  await page.getByRole('button', { name: '결과 이미지 저장' }).click()
+  const download = await downloadPromise
+  check('#22 결과 이미지 PNG 생성', Boolean(download), download?.suggestedFilename() || 'no download')
+  let size = null
+  if (download) {
+    const file = await download.path()
+    const buf = fs.readFileSync(file)
+    size = { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    fs.copyFileSync(file, '/workspace/downloads/tboard-issue22-share-1080.png')
+  }
+  check('#22 결과 이미지 크기 1080px', Boolean(size && size.width === 1080 && size.height > 800), JSON.stringify(size))
+  await context.close()
+}
+
+// #23: 골 에어리어 근처 중앙 수비수가 골키퍼로 오인되지 않는다
+async function issue23Goalkeeper(browser) {
+  console.log('\n== #23 골키퍼 오인 ==')
+  const seed = [
+    { id: 'cb1', name: '중앙수비', group: 'attending', pos: { x: 40, y: 93.5 } },
+    { id: 'cb2', name: '센터백투', group: 'attending', pos: { x: 60, y: 93.5 } },
+    { id: 'gk', name: '골키퍼', group: 'attending', pos: { x: 50, y: 96 } },
+    { id: 'a1', name: '가선수', group: 'attending', pos: null },
+    { id: 'b1', name: '나선수', group: 'absent', pos: null },
+  ]
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed,
+  })
+  const rowOf = (name) => page.locator('.record-table.players tbody tr', { hasText: name })
+  check('#23 중앙 수비수 출전 1Q', (await rowOf('중앙수비').locator('.play-btn').innerText()).trim() === '1Q',
+    await rowOf('중앙수비').locator('.play-btn').innerText())
+  check('#23 중앙 수비 말 에너지 3칸 (1Q 출전)', (await page.locator('.pitch [data-player-id="cb1"]').getAttribute('data-energy')) === '3')
+  check('#23 골키퍼는 출전 0', (await rowOf('골키퍼').locator('.play-btn').innerText()).trim() === '0Q',
+    await rowOf('골키퍼').locator('.play-btn').innerText())
+  check('#23 골키퍼 행에 GK 이유 표시', (await rowOf('골키퍼').innerText()).includes('GK'))
+  check('#23 골키퍼 말은 에너지 4칸(출전 0)', (await page.locator('.pitch [data-player-id="gk"]').getAttribute('data-energy')) === '4')
+  check('#23 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+
+  // 골키퍼 자리에 놓으면 이유를 알려준다 (골키퍼가 없는 팀)
+  const noGk = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: [
+      { id: 'a1', name: '가선수', group: 'attending', pos: null },
+      { id: 'b1', name: '나선수', group: 'attending', pos: null },
+    ],
+  })
+  const target = await pitchPoint(noGk.page, 50, 92)
+  await dragTo(noGk.page, zoneToken('attending', 'a1'), target)
+  const toast = await toastText(noGk.page)
+  check('#23 GK 자리 배치 안내 토스트', toast.includes('GK 자리'), toast)
+  await noGk.context.close()
+}
+
+// ===========================================================================
+// 추가 기능(2026-12-13): 출전 색 구분 + 참석 영역 도착 순서 이동
+// ===========================================================================
+
+async function featureOrderAndColor(browser) {
+  console.log('\n== 참석 도착 순서·출전 색상 ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+  })
+  const date = todayKey()
+
+  const benchOrder = async () =>
+    page.$$eval('[data-zone="attending"] .token', (els) =>
+      els.map((e) => [e.getAttribute('data-player-id'), e.getAttribute('data-badge')]),
+    )
+  const initial = await benchOrder()
+  check('참석 말에 도착 순서 1·2·3…',
+    JSON.stringify(initial.map(([id, n]) => `${id}:${n}`)) ===
+      JSON.stringify(['a1:1', 'a2:2', 'g2:3', 'g10:4', 'g1:5']),
+    JSON.stringify(initial))
+
+  // 색: 기록 표 출전 숫자 = 작전판 말 출전 배지 (같은 민트), 도착 순서 = 기본 흰색 (다름)
+  const playColor = await page.evaluate(() => {
+    const btn = document.querySelector('.record-table.players .play-btn')
+    return getComputedStyle(btn).color
+  })
+  const orderColor = await page.evaluate(() => {
+    const el = document.querySelector('[data-zone="attending"] .token[data-badge]')
+    return { kind: el.getAttribute('data-badge-kind'), color: getComputedStyle(el, '::after').backgroundColor }
+  })
+  const pitchBadge = await page.evaluate(() => {
+    const el = document.querySelector('.pitch .token[data-energy] .energy-cell b')
+    const token = document.querySelector('.pitch .token[data-energy]')
+    if (!el || !token) return null
+    return { energy: token.getAttribute('data-energy'), color: getComputedStyle(el).backgroundColor }
+  })
+  check('도착 순서 배지는 흰색·order 종류', orderColor.kind === 'order' && orderColor.color === 'rgb(248, 250, 252)', JSON.stringify(orderColor))
+  check('작전판 에너지칸은 연두(녹색)', pitchBadge?.color === 'rgb(74, 222, 128)', JSON.stringify(pitchBadge))
+  const playRgb = playColor.match(/\d+/g).map(Number)
+  check('기록 표 출전 숫자도 같은 연두색',
+    playRgb[0] === 74 && playRgb[1] === 222 && playRgb[2] === 128, playColor)
+  check('도착 순서 색과 출전 색이 다름', orderColor.color !== pitchBadge?.color)
+
+  // 순서 이동: a1(1번)을 g1(5번) 위로 끌어 놓는다
+  const from = await center(page, zoneToken('attending', 'a1'))
+  const to = await center(page, zoneToken('attending', 'g1'))
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move(from.x, from.y + 30, { steps: 3 })
+  await page.mouse.move(to.x + 10, to.y + 8, { steps: 6 })
+  await page.mouse.up()
+  await sleep(700)
+  const moved = await benchOrder()
+  check('참석 영역 안 드래그로 순서 이동',
+    JSON.stringify(moved.map(([id]) => id)) === JSON.stringify(['a2', 'g2', 'g10', 'g1', 'a1']),
+    JSON.stringify(moved))
+  check('이동 뒤에도 순번은 앞에서부터 1·2·3·4·5',
+    JSON.stringify(moved.map(([, n]) => n)) === JSON.stringify(['1', '2', '3', '4', '5']),
+    JSON.stringify(moved))
+  const toast = await toastText(page)
+  check('순서 이동 안내 토스트', toast.includes('도착 순서'), toast)
+
+  // 서버(출석 순서)에 저장되고, 새로고침 뒤에도 유지된다
+  const attendance = state.store.matches.get(date)?.match?.attendance || {}
+  const serverOrder = Object.entries(attendance)
+    .sort((a, b) => a[1] - b[1])
+    .map(([id]) => id)
+  check('서버 출석 순서에 이동 결과 저장',
+    JSON.stringify(serverOrder.slice(0, 5)) === JSON.stringify(['a2', 'g2', 'g10', 'g1', 'a1']),
+    JSON.stringify(serverOrder))
+  await sleep(900)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-zone="attending"] .token')
+  await sleep(900)
+  const afterReload = await benchOrder()
+  check('새로고침 뒤에도 참석 순서 유지',
+    JSON.stringify(afterReload.map(([id]) => id)) === JSON.stringify(['a2', 'g2', 'g10', 'g1', 'a1']),
+    JSON.stringify(afterReload))
+
+  // 불참 영역은 기존 정렬(용병 먼저 → 이름순) 유지
+  const absentOrder = await page.$$eval('[data-zone="absent"] .token', (els) =>
+    els.map((e) => e.getAttribute('data-player-id')),
+  )
+  check('불참 영역은 기존 정렬 유지',
+    JSON.stringify(absentOrder) === JSON.stringify(['gabs', 'abs1', 'abs2']), JSON.stringify(absentOrder))
+
+  // 작전판에 올린 선수는 숫자 대신 에너지칸으로 바뀐다 (1Q 출전 → 3칸)
+  await dragTo(page, zoneToken('attending', 'a2'), await pitchPoint(page, 30, 60))
+  const onPitch = await page.evaluate(() => {
+    const el = document.querySelector('.pitch [data-player-id="a2"]')
+    return el ? { badge: el.getAttribute('data-badge'), energy: el.getAttribute('data-energy') } : null
+  })
+  check('필드에 올리면 숫자 대신 에너지칸(3칸)', onPitch?.badge === null && onPitch?.energy === '3', JSON.stringify(onPitch))
+  check('필드로 간 선수는 참석 순번에서 빠지고 나머지가 1부터 다시 매겨짐',
+    JSON.stringify((await benchOrder()).map(([, n]) => n)) === JSON.stringify(['1', '2', '3', '4']),
+    JSON.stringify(await benchOrder()))
+  check('추가 기능: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
+// 작전판 4칸 에너지 게이지: 0Q 출전=4칸, 2.5Q 출전=1.5칸, 4Q 출전=0칸 (PC·모바일 스크린샷)
+async function featureEnergyGauge(browser) {
+  console.log('\n== 작전판 에너지칸 ==')
+  const date = todayKey()
+  const q = () => ({ positions: {}, opponentScore: 0, stats: {}, playOverride: {} })
+  const crafted = () => ({
+    date,
+    opponent: '에너지FC',
+    attendance: { g4: 1, h15: 2, zero: 3, other: 4, p1: 5, bench: 6 },
+    quarters: [q(), q(), q(), q()],
+  })
+
+  for (const [label, viewport] of [
+    ['PC 1440', { width: 1440, height: 900 }],
+    ['모바일 390', { width: 390, height: 844 }],
+  ]) {
+    const { context, page, state } = await makePage(browser, {
+      viewport,
+      seed: [
+        { id: 'g4', name: '풀출전', group: 'attending', pos: { x: 20, y: 60 } },
+        { id: 'h15', name: '반교체', group: 'attending', pos: { x: 50, y: 60 } },
+        { id: 'zero', name: '골키퍼', group: 'attending', pos: { x: 50, y: 96 } },
+        { id: 'other', name: '두쿼터', group: 'attending', pos: { x: 80, y: 60 } },
+        { id: 'p1', name: '한쿼터', group: 'attending', pos: { x: 10, y: 75 } },
+        { id: 'bench', name: '대기', group: 'attending', pos: null },
+      ],
+      hasTouch: viewport.width < 500,
+    })
+    // 4쿼터 출전 이력을 직접 넣는다: g4=4Q, h15=2.5Q, zero=GK 0Q, other=1Q
+    const entry = state.store.matches.get(date)
+    const match = crafted()
+    match.quarters[0].positions = {
+      g4: { x: 20, y: 60 },
+      h15: { x: 50, y: 60 },
+      zero: { x: 50, y: 96 },
+      other: { x: 80, y: 60 },
+      p1: { x: 10, y: 75 },
+    }
+    match.quarters[0].playOverride = { g4: 1, h15: 1 }
+    match.quarters[1].positions = { g4: { x: 20, y: 60 }, h15: { x: 50, y: 60 }, other: { x: 80, y: 60 } }
+    match.quarters[1].playOverride = { g4: 1, h15: 1, other: 1 }
+    match.quarters[2].positions = { g4: { x: 20, y: 60 } }
+    match.quarters[2].playOverride = { g4: 1, h15: 0.5 }
+    match.quarters[3].positions = { g4: { x: 20, y: 60 } }
+    match.quarters[3].playOverride = { g4: 1 }
+    entry.match = match
+    entry.version += 1
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.pitch .token[data-energy]')
+    await sleep(900)
+
+    const readCells = (id) =>
+      page.evaluate((pid) => {
+        const token = document.querySelector(`.pitch [data-player-id="${pid}"]`)
+        if (!token) return null
+        const cells = [...token.querySelectorAll('.energy-cell')].map((cell) => {
+          const bar = cell.querySelector('b')
+          const cw = cell.getBoundingClientRect().width
+          const bw = bar.getBoundingClientRect().width
+          return Math.round((cw ? bw / cw : 0) * 100)
+        })
+        const gauge = token.querySelector('.energy').getBoundingClientRect()
+        const name = token.querySelector('.token-name').getBoundingClientRect()
+        const tok = token.getBoundingClientRect()
+        return {
+          energy: token.getAttribute('data-energy'),
+          cells,
+          overlapName: gauge.top < name.bottom - 1 && gauge.bottom > name.top + 1,
+          centered: Math.abs((gauge.left + gauge.width / 2) - (tok.left + tok.width / 2)) < 2,
+          atBottom: gauge.bottom >= tok.top + tok.height * 0.7,
+          ratio: Number((gauge.width / tok.width).toFixed(2)),
+          gaugeW: Math.round(gauge.width),
+          tokenW: Math.round(tok.width),
+        }
+      }, id)
+
+    const none = await readCells('g4')
+    const half = await readCells('h15')
+    const full = await readCells('zero')
+    const three = await readCells('p1')
+    const two = await readCells('other')
+    check(`${label}: 4Q 출전 → 0칸(비어 있음)`,
+      none?.energy === '0' && JSON.stringify(none.cells) === JSON.stringify([0, 0, 0, 0]), JSON.stringify(none))
+    check(`${label}: 2.5Q 출전 → 1.5칸(반 칸 표현)`,
+      half?.energy === '1.5' && JSON.stringify(half.cells) === JSON.stringify([100, 50, 0, 0]), JSON.stringify(half))
+    check(`${label}: 0Q 출전(GK) → 4칸 꽉 참`,
+      full?.energy === '4' && JSON.stringify(full.cells) === JSON.stringify([100, 100, 100, 100]), JSON.stringify(full))
+    check(`${label}: 1Q 출전 → 3칸`,
+      three?.energy === '3' && JSON.stringify(three.cells) === JSON.stringify([100, 100, 100, 0]), JSON.stringify(three))
+    check(`${label}: 2Q 출전 → 2칸`,
+      two?.energy === '2' && JSON.stringify(two.cells) === JSON.stringify([100, 100, 0, 0]), JSON.stringify(two))
+    check(`${label}: 게이지는 말 하단 중앙·폭의 절반 남짓`,
+      full && !full.overlapName && full.centered && full.atBottom && full.ratio >= 0.4 && full.ratio <= 0.75,
+      JSON.stringify(full))
+    check(`${label}: 작전판 말에는 숫자 배지가 없다`,
+      full?.energy !== null && (await page.locator('.pitch .token[data-badge]').count()) === 0)
+    const benchToken = await page.evaluate(() => {
+      const el = document.querySelector('[data-zone="attending"] .token')
+      if (!el) return null
+      const tok = el.getBoundingClientRect()
+      const gauge = el.querySelector('.energy')?.getBoundingClientRect()
+      return {
+        badge: el.getAttribute('data-badge'),
+        energy: el.getAttribute('data-energy'),
+        centered: gauge ? Math.abs((gauge.left + gauge.width / 2) - (tok.left + tok.width / 2)) < 2 : false,
+        atBottom: gauge ? gauge.bottom >= tok.top + tok.height * 0.7 : false,
+        ratio: gauge ? Number((gauge.width / tok.width).toFixed(2)) : null,
+      }
+    })
+    check(`${label}: 참석 말은 상단 도착 순서 + 하단 게이지 둘 다`,
+      benchToken && /^\d+$/.test(benchToken.badge || '') && benchToken.energy === '4' &&
+        benchToken.centered && benchToken.atBottom && benchToken.ratio <= 0.75,
+      JSON.stringify(benchToken))
+    check(`${label}: 불참 말에는 게이지가 없다`,
+      (await page.locator('[data-zone="absent"] .token .energy').count()) === 0)
+
+    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    await page.locator('.pitch').screenshot({
+      path: `/workspace/downloads/tboard-energy-${viewport.width}.png`,
+    })
+    check(`${label}: 스크린샷 저장`, fs.existsSync(`/workspace/downloads/tboard-energy-${viewport.width}.png`))
+    await context.close()
+  }
+}
+
+async function issueTests(browser) {
+  await issue16RapidPlacement(browser)
+  await issue17RemoteChange(browser)
+  await issue18RecordScroll(browser)
+  await issue19RetryAndRestore(browser)
+  await ISSUE20(browser)
+  await issue21MobileHeader(browser)
+  await issue22MiniPitch(browser)
+  await issue23Goalkeeper(browser)
+  await featureOrderAndColor(browser)
+  await featureEnergyGauge(browser)
+}
+
 // ONLY=import 처럼 한 묶음만 돌려 디버깅할 수 있다 (배포 전에는 비워두고 전부 실행)
 const ONLY = process.env.ONLY || ''
 const run = (name) => !ONLY || ONLY === name
@@ -1157,6 +1735,7 @@ try {
   if (run('record')) await recordTests(browser)
   if (run('recordsync')) await recordSyncTests(browser)
   if (run('scroll')) await mobileScrollTests(browser)
+  if (run('issues')) await issueTests(browser)
   if (run('import')) await rosterImportTests(browser, {
     check,
     makePage,

@@ -1,12 +1,29 @@
 import {
   OWN_GOAL_ID,
   attendanceOrder,
+  isGoalkeeper,
   matchScore,
   playTotal,
   playValue,
   playerTotals,
   quarterScore,
 } from './record'
+
+// −/+ 를 누를 때 버튼이 포커스를 받아 브라우저가 스크롤 컨테이너를 끌어내리는 것을 막는다(#18).
+// 포커스 이동 전에 잡아둔 스크롤 위치를 다시 되돌려 참석 영역이 밀리지 않게 한다.
+function keepScroll(fn) {
+  return (e) => {
+    if (e && e.cancelable && e.pointerType !== undefined) e.preventDefault()
+    const scroller = e?.currentTarget?.closest?.('.bench')
+    const top = scroller ? scroller.scrollTop : null
+    fn()
+    if (scroller && top != null) {
+      requestAnimationFrame(() => {
+        if (scroller.scrollTop !== top) scroller.scrollTop = top
+      })
+    }
+  }
+}
 
 // 불참 아래 기록 영역: 쿼터별 기록 + 참석자별 기록
 // 골/어시 −/+는 선택한 쿼터에 적용되고, 표시는 경기 합계다.
@@ -36,7 +53,8 @@ export default function RecordPanel({
       type="button"
       className="stat-btn"
       aria-label={label}
-      onClick={() => onStat(id, field, delta)}
+      onPointerDown={keepScroll(() => {})}
+      onClick={keepScroll(() => onStat(id, field, delta))}
     >
       {delta > 0 ? '+' : '−'}
     </button>
@@ -84,8 +102,8 @@ export default function RecordPanel({
           {quarter + 1}Q 상대 점수 <strong>{cur.them}</strong>
         </span>
         <span className="stat-ctrl">
-          <button type="button" className="stat-btn" aria-label="상대 점수 빼기" onClick={() => onOpponentScore(-1)}>−</button>
-          <button type="button" className="stat-btn" aria-label="상대 점수 더하기" onClick={() => onOpponentScore(1)}>+</button>
+          <button type="button" className="stat-btn" aria-label="상대 점수 빼기" onPointerDown={keepScroll(() => {})} onClick={keepScroll(() => onOpponentScore(-1))}>−</button>
+          <button type="button" className="stat-btn" aria-label="상대 점수 더하기" onPointerDown={keepScroll(() => {})} onClick={keepScroll(() => onOpponentScore(1))}>+</button>
         </span>
       </div>
       <p className="record-note">
@@ -115,19 +133,25 @@ export default function RecordPanel({
               const play = playTotal(match, id)
               const curPlay = playValue(match, quarter, id)
               const name = nameOf.get(id)?.name || id
+              const gk = isGoalkeeper(match, quarter, id)
               return (
                 <tr key={id}>
                   <th>
                     {name}
                     {nameOf.get(id)?.guest && <span className="chip chip-guest">용병</span>}
+                    {gk && (
+                      <span className="chip chip-gk" title="골키퍼 자리 · 이번 쿼터 출전 0">
+                        GK
+                      </span>
+                    )}
                   </th>
                   <td>
                     <button
                       type="button"
                       className="play-btn"
-                      aria-label={`${name} ${quarter + 1}쿼터 출전 ${curPlay}, 눌러서 교체 0.5 등으로 변경`}
-                      title={`${quarter + 1}Q 출전 ${curPlay} · 눌러서 변경`}
-                      onClick={() => onPlayCycle(id)}
+                      aria-label={`${name} ${quarter + 1}쿼터 출전 ${curPlay}${gk ? ' (골키퍼 자리)' : ''}, 눌러서 교체 0.5 등으로 변경`}
+                      title={`${quarter + 1}Q 출전 ${curPlay}${gk ? ' · GK 자리' : ''} · 눌러서 변경`}
+                      onClick={keepScroll(() => onPlayCycle(id))}
                     >
                       {play}Q
                     </button>

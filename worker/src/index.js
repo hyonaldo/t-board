@@ -353,6 +353,32 @@ function applyOps(match, ops) {
 }
 
 // ---------------------------------------------------------------------------
+// 키별 직렬화
+//
+// KV에는 compare-and-set이 없다. 두 기기가 거의 동시에 저장하면 둘 다 같은
+// 버전을 읽고 같은 다음 버전으로 덮어써 한쪽 변경이 조용히 사라졌다(#20).
+// 같은 키에 대한 읽기-수정-쓰기를 한 워커 인스턴스 안에서 줄 세워, 뒤에 온 요청은
+// 앞 요청이 쓴 최신 상태를 다시 읽고 병합하게 한다.
+// ---------------------------------------------------------------------------
+const keyLocks = new Map()
+
+function withKeyLock(key, fn) {
+  const previous = keyLocks.get(key) || Promise.resolve()
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const tail = previous.then(() => gate)
+  keyLocks.set(key, tail)
+  return previous
+    .then(fn)
+    .finally(() => {
+      release()
+      if (keyLocks.get(key) === tail) keyLocks.delete(key)
+    })
+}
+
+// ---------------------------------------------------------------------------
 // KV 저장/조회
 // ---------------------------------------------------------------------------
 
@@ -382,8 +408,10 @@ async function loadRecord(env, key, field, normalize) {
   return { data, version: record.version, updatedAt: record.updatedAt }
 }
 
-async function saveRecord(env, key, field, data, previous) {
-  const version = (previous ? previous.version : 0) + 1
+async function saveRecord(env, key, field, data, previous, baseVersion = 0) {
+  // 같은 버전 번호가 두 번 나오지 않게 항상 현재 버전보다 크게 올린다.
+  const floor = Math.max(previous ? previous.version : 0, Number.isInteger(baseVersion) ? baseVersion : 0)
+  const version = floor + 1
   // 같은 밀리초에 연속 저장돼도 updatedAt이 뒤로 가지 않게 한다.
   const updatedAt = Math.max(Date.now(), previous ? previous.updatedAt + 1 : 0)
   await env.T_BOARD_KV.put(key, JSON.stringify({ [field]: data, version, updatedAt }))
@@ -431,17 +459,19 @@ async function handleRoster(request, env) {
   if (request.method === 'PUT') {
     const body = await readJsonBody(request)
     const baseVersion = assertBaseVersion(body)
-    const current = await loadRoster(env)
-    const currentVersion = current ? current.version : 0
-    if (baseVersion !== currentVersion) {
-      return jsonResponse(
-        { error: 'Version conflict', version: currentVersion, roster: current ? current.data : null },
-        409,
-      )
-    }
-    const roster = normalizeRoster(body.roster)
-    const saved = await saveRecord(env, ROSTER_KEY, 'roster', roster, current)
-    return jsonResponse({ ok: true, roster: saved.data, version: saved.version, updatedAt: saved.updatedAt })
+    return withKeyLock(ROSTER_KEY, async () => {
+      const current = await loadRoster(env)
+      const currentVersion = current ? current.version : 0
+      if (baseVersion !== currentVersion) {
+        return jsonResponse(
+          { error: 'Version conflict', version: currentVersion, roster: current ? current.data : null },
+          409,
+        )
+      }
+      const roster = normalizeRoster(body.roster)
+      const saved = await saveRecord(env, ROSTER_KEY, 'roster', roster, current, baseVersion)
+      return jsonResponse({ ok: true, roster: saved.data, version: saved.version, updatedAt: saved.updatedAt })
+    })
   }
   return jsonResponse({ error: 'Method Not Allowed' }, 405)
 }
@@ -458,17 +488,19 @@ async function handleMatch(request, env, date) {
   if (request.method === 'PUT') {
     const body = await readJsonBody(request)
     const baseVersion = assertBaseVersion(body)
-    const current = await loadMatch(env, date)
-    const currentVersion = current ? current.version : 0
-    if (baseVersion !== currentVersion) {
-      return jsonResponse(
-        { error: 'Version conflict', version: currentVersion, match: current ? current.data : null },
-        409,
-      )
-    }
-    const match = normalizeMatch(body.match, date)
-    const saved = await saveRecord(env, MATCH_PREFIX + date, 'match', match, current)
-    return jsonResponse({ ok: true, match: saved.data, version: saved.version, updatedAt: saved.updatedAt })
+    return withKeyLock(MATCH_PREFIX + date, async () => {
+      const current = await loadMatch(env, date)
+      const currentVersion = current ? current.version : 0
+      if (baseVersion !== currentVersion) {
+        return jsonResponse(
+          { error: 'Version conflict', version: currentVersion, match: current ? current.data : null },
+          409,
+        )
+      }
+      const match = normalizeMatch(body.match, date)
+      const saved = await saveRecord(env, MATCH_PREFIX + date, 'match', match, current, baseVersion)
+      return jsonResponse({ ok: true, match: saved.data, version: saved.version, updatedAt: saved.updatedAt })
+    })
   }
 
   if (request.method === 'PATCH') {
@@ -487,38 +519,53 @@ async function handleMatch(request, env, date) {
     if ((patch === undefined || patch === null) && (ops === undefined || ops === null)) {
       badRequest('patch or ops required')
     }
+    // 클라이언트가 마지막으로 본 버전(선택). 더 새 버전이면 conflicted 로 알려준다.
+    const baseVersion = body.baseVersion === undefined ? null : assertBaseVersion(body)
 
-    const current = await loadMatch(env, date)
-    const match = current ? current.data : emptyMatch(date)
+    return withKeyLock(MATCH_PREFIX + date, async () => {
+      const current = await loadMatch(env, date)
+      const match = current ? current.data : emptyMatch(date)
+      const currentVersion = current ? current.version : 0
 
-    // 중복 mutation은 재적용하지 않고 현재 상태를 그대로 돌려준다.
-    if (match.mutationIds.includes(mutationId)) {
+      // 중복 mutation은 재적용하지 않고 현재 상태를 그대로 돌려준다.
+      if (match.mutationIds.includes(mutationId)) {
+        return jsonResponse({
+          ok: true,
+          match,
+          version: currentVersion,
+          updatedAt: current.updatedAt,
+          deduped: true,
+          conflicted: false,
+        })
+      }
+
+      // patch를 먼저 병합한 뒤 ops 증감을 적용한다. mutationIds는 patch로 바꿀 수 없다.
+      const merged = clone(match)
+      if (patch !== undefined && patch !== null) {
+        const { mutationIds: _ignored, ...rest } = patch
+        deepMerge(merged, rest)
+      }
+      const normalized = normalizeMatch(merged, date)
+      if (ops !== undefined && ops !== null) applyOps(normalized, ops)
+      normalized.mutationIds = [...normalized.mutationIds, mutationId].slice(-MAX_MUTATION_IDS)
+
+      const conflicted = baseVersion !== null && baseVersion < currentVersion
+      const saved = await saveRecord(
+        env,
+        MATCH_PREFIX + date,
+        'match',
+        normalized,
+        current,
+        baseVersion === null ? currentVersion : Math.max(baseVersion, currentVersion),
+      )
       return jsonResponse({
         ok: true,
-        match,
-        version: current.version,
-        updatedAt: current.updatedAt,
-        deduped: true,
+        match: saved.data,
+        version: saved.version,
+        updatedAt: saved.updatedAt,
+        deduped: false,
+        conflicted,
       })
-    }
-
-    // patch를 먼저 병합한 뒤 ops 증감을 적용한다. mutationIds는 patch로 바꿀 수 없다.
-    const merged = clone(match)
-    if (patch !== undefined && patch !== null) {
-      const { mutationIds: _ignored, ...rest } = patch
-      deepMerge(merged, rest)
-    }
-    const normalized = normalizeMatch(merged, date)
-    if (ops !== undefined && ops !== null) applyOps(normalized, ops)
-    normalized.mutationIds = [...normalized.mutationIds, mutationId].slice(-MAX_MUTATION_IDS)
-
-    const saved = await saveRecord(env, MATCH_PREFIX + date, 'match', normalized, current)
-    return jsonResponse({
-      ok: true,
-      match: saved.data,
-      version: saved.version,
-      updatedAt: saved.updatedAt,
-      deduped: false,
     })
   }
 

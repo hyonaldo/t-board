@@ -654,6 +654,84 @@ await test('알 수 없는 경로는 404, 잘못된 메서드는 405', async () 
 })
 
 // ---------------------------------------------------------------------------
+// 동시 저장 (#20)
+// ---------------------------------------------------------------------------
+
+await test('#20 동시 PATCH: 같은 버전에서 출발해도 모든 변경이 남고 버전이 겹치지 않는다', async () => {
+  const env = makeEnv()
+  const date = '2026-12-13'
+  assertStatus(
+    await call(env, 'PUT', `/v2/match/${date}`, {
+      match: { date, opponent: '', attendance: {}, quarters: [] },
+      baseVersion: 0,
+    }),
+    200,
+  )
+  // 두 기기가 같은 baseVersion(1)을 들고 서로 다른 쿼터를 동시에 바꿨다.
+  const writes = [0, 1, 2, 3, 4].map((i) =>
+    call(env, 'PATCH', `/v2/match/${date}`, {
+      mutationId: `burst-${i}`,
+      baseVersion: 1,
+      ops: [{ type: 'opponentScore', quarter: i % 4, delta: 1 }],
+      patch: { opponent: `상대${i}` },
+    }),
+  )
+  const results = await Promise.all(writes)
+  for (const res of results) assertStatus(res, 200)
+
+  const versions = results.map((r) => r.json.version)
+  assertEqual(new Set(versions).size, versions.length, `버전이 겹쳤다: ${versions.join(',')}`)
+  for (let i = 1; i < versions.length; i += 1) {
+    assert(versions[i] > versions[i - 1], `버전이 증가하지 않았다: ${versions.join(',')}`)
+  }
+
+  const after = await call(env, 'GET', `/v2/match/${date}`)
+  const sum = after.json.match.quarters.reduce((n, q) => n + q.opponentScore, 0)
+  // 다섯 번의 증감이 하나도 유실되지 않아야 한다
+  assertEqual(sum, 5, `상대 점수 합계 유실: ${sum}`)
+  // patch도 마지막 요청의 값으로 남아 있다(덮어쓴 흔적이 아니라 순서대로 적용)
+  assert(after.json.match.opponent.startsWith('상대'), after.json.match.opponent)
+})
+
+await test('#20 PATCH baseVersion이 서버보다 뒤처지면 conflicted=true 로 알린다', async () => {
+  const env = makeEnv()
+  const date = '2026-12-13'
+  await call(env, 'PUT', `/v2/match/${date}`, {
+    match: { date, quarters: [] },
+    baseVersion: 0,
+  })
+  const first = await call(env, 'PATCH', `/v2/match/${date}`, {
+    mutationId: 'a',
+    baseVersion: 1,
+    ops: [{ type: 'opponentScore', quarter: 0, delta: 1 }],
+  })
+  assertStatus(first, 200)
+  assertEqual(first.json.conflicted, false, '내 버전에서 시작했으니 충돌 아님')
+
+  const stale = await call(env, 'PATCH', `/v2/match/${date}`, {
+    mutationId: 'b',
+    baseVersion: 1,
+    ops: [{ type: 'opponentScore', quarter: 0, delta: 1 }],
+  })
+  assertStatus(stale, 200, '증감은 병합해서 200')
+  assertEqual(stale.json.conflicted, true, '다른 기기 변경 감지')
+  assert(stale.json.version > first.json.version, '버전은 항상 증가')
+  assertEqual(stale.json.match.quarters[0].opponentScore, 2, '양쪽 증감 모두 반영')
+})
+
+await test('#20 동시 PUT: 진 쪽은 409로 되돌려 조용히 덮어쓰지 않는다', async () => {
+  const env = makeEnv()
+  const date = '2026-12-13'
+  await call(env, 'PUT', `/v2/match/${date}`, { match: { date, quarters: [] }, baseVersion: 0 })
+  const [a, b] = await Promise.all([
+    call(env, 'PUT', `/v2/match/${date}`, { match: { date, opponent: 'A', quarters: [] }, baseVersion: 1 }),
+    call(env, 'PUT', `/v2/match/${date}`, { match: { date, opponent: 'B', quarters: [] }, baseVersion: 1 }),
+  ])
+  const statuses = [a.status, b.status].sort()
+  assertEqual(statuses, [200, 409], `동시 PUT 결과 ${statuses.join(',')}`)
+})
+
+// ---------------------------------------------------------------------------
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) {

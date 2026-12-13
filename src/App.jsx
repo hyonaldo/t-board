@@ -16,14 +16,19 @@ import {
 } from './board'
 import {
   applyPlayersToRecord,
+  describeRemoteChange,
   diffPatch,
   emptyMatch,
+  isGoalkeeper,
+  isGoalkeeperPos,
   isValidDateKey,
   migrateLegacy,
   normalizeMatch,
   normalizeRoster,
+  attendanceOrder,
   badgeMap as buildBadgeMap,
   playersFromMatch,
+  reorderAttendance,
   todayKey,
 } from './record'
 import Bench from './Bench'
@@ -36,12 +41,20 @@ import ShareDialog from './ShareDialog'
 import StatsDialog from './StatsDialog'
 import Token from './Token'
 import { buildImportPlan } from './rosterImport'
+import {
+  PENDING_QUEUE_KEY,
+  REMOTE_HOLD_MS,
+  parsePending,
+  retryDelay,
+  serializePending,
+} from './sync'
 
 const SYNC_LABEL = {
   connecting: '연결 중...',
   synced: '실시간 동기화',
   saving: '저장 중...',
   error: '동기화 오류 · 재시도 중',
+  pending: '저장 대기 · 눌러서 재시도',
 }
 
 const API_BASE = SYNC_API_URL.replace(/\/state$/, '')
@@ -59,6 +72,42 @@ function httpError(status) {
   err.status = status
   err.permanent = status >= 400 && status < 500 && status !== 408 && status !== 429
   return err
+}
+
+// 앱을 닫거나 새로고침해도 미전송 변경을 잃지 않도록 대기 큐를 브라우저에 보관한다(#19).
+function loadPendingQueue() {
+  try {
+    return parsePending(localStorage.getItem(PENDING_QUEUE_KEY))
+  } catch {
+    return []
+  }
+}
+
+function savePendingQueue(queue) {
+  try {
+    if (!queue.length) {
+      localStorage.removeItem(PENDING_QUEUE_KEY)
+      return
+    }
+    localStorage.setItem(PENDING_QUEUE_KEY, serializePending(queue))
+  } catch {
+    // 저장 실패(사생활 보호 모드)해도 화면 동작은 계속된다
+  }
+}
+
+// 참석 영역 안에서 손을 놓은 자리의 말과 앞/뒤 판정 (순서 이동용)
+function dropTargetAt(clientX, clientY) {
+  if (typeof document === 'undefined') return null
+  const tokenEl = document.elementFromPoint(clientX, clientY)?.closest?.('.token')
+  if (!tokenEl || !tokenEl.closest('[data-zone="attending"]')) return null
+  const id = tokenEl.getAttribute('data-player-id')
+  if (!id) return null
+  const rect = tokenEl.getBoundingClientRect()
+  const middleY = rect.top + rect.height / 2
+  const middleX = rect.left + rect.width / 2
+  const sameRow = Math.abs(clientY - middleY) <= 7
+  const after = sameRow ? clientX > middleX : clientY > middleY
+  return { id, after }
 }
 
 function loadLocalState() {
@@ -110,6 +159,7 @@ export default function App() {
     absent: useRef(null),
   }
   const dragRef = useRef(null)
+  const dragApiRef = useRef(null)
   const playersRef = useRef(players)
   const rosterRef = useRef(roster)
   const matchRef = useRef(match)
@@ -127,6 +177,13 @@ export default function App() {
   const landedTimerRef = useRef(0)
   const menuRef = useRef(null)
   const lastTapRef = useRef(null)
+  // 로컬 편집 세대 번호: 폴링 응답이 내 편집보다 오래된 것인지 판단한다(#16·#17).
+  const localSeqRef = useRef(0)
+  // 마지막 로컬 편집 뒤 잠시(REMOTE_HOLD_MS)는 원격 변경 반영을 미룬다.
+  const editUntilRef = useRef(0)
+  // 미룬 원격 변경(편집이 멈추면 반영)
+  const pendingRemoteRef = useRef(null)
+  const conflictToastAtRef = useRef(0)
 
   playersRef.current = players
   rosterRef.current = roster
@@ -216,6 +273,9 @@ export default function App() {
               // patch가 null이면 아예 빼고 보낸다 (Worker가 null patch를 400으로 거부했음)
               body: JSON.stringify({
                 mutationId: mut.id,
+                // 내가 마지막으로 본 버전을 같이 보낸다. 서버가 더 새 버전이면
+                // 병합했다는 표시(conflicted)를 돌려줘 다른 기기 변경을 알 수 있다(#17·#20).
+                baseVersion: matchVersionRef.current,
                 ...(mut.patch ? { patch: mut.patch } : {}),
                 ...(mut.ops?.length ? { ops: mut.ops } : {}),
               }),
@@ -227,7 +287,13 @@ export default function App() {
               const data = await res.json()
               v2AvailableRef.current = true
               if (mut.date === matchRef.current.date) {
-                matchVersionRef.current = data.version || matchVersionRef.current
+                if (typeof data.version === 'number') {
+                  matchVersionRef.current = Math.max(matchVersionRef.current, data.version)
+                }
+                if (data.conflicted && Date.now() > (conflictToastAtRef.current || 0)) {
+                  conflictToastAtRef.current = Date.now() + 4000
+                  showToast('다른 기기 변경과 병합했어요', 2400)
+                }
                 // 뒤에 쌓인 로컬 변경이 없을 때만 서버 병합 결과를 받아들인다
                 if (queueRef.current.length === 1 && data.match && !dragRef.current) {
                   const serverMatch = normalizeMatch(data.match, mut.date)
@@ -268,8 +334,9 @@ export default function App() {
             } else {
               if (!res.ok) throw httpError(res.status)
               const data = await res.json()
-              rosterVersionRef.current = data.version || rosterVersionRef.current
+              rosterVersionRef.current = Math.max(rosterVersionRef.current, data.version || 0)
             }
+            mut.rosterDone = true
           }
           mut.rosterDone = true
 
@@ -287,26 +354,30 @@ export default function App() {
           }
           mut.legacyDone = true
           queueRef.current.shift()
+          savePendingQueue(queueRef.current)
         } catch (err) {
-          setSyncStatus('error')
           // 서버가 요청 자체를 거부한 경우(400 등)는 다시 보내도 실패한다.
           // 이 변경만 건너뛰고 뒤에 쌓인 변경은 계속 저장해 동기화가 멈추지 않게 한다.
           if (err && err.permanent) {
             console.warn('동기화에서 건너뛴 변경:', err.message)
             queueRef.current.shift()
+            savePendingQueue(queueRef.current)
             showToast('저장하지 못한 변경이 있어요', 2400)
             dropped += 1
             continue
           }
+          // 5xx/네트워크 오류: 횟수 제한 없이 백오프로 계속 재시도한다(#19).
+          // 대기 중인 변경은 브라우저에도 보관해 새로고침 뒤에 다시 보낸다.
           mut.retries = (mut.retries || 0) + 1
-          if (mut.retries <= 8) {
-            window.clearTimeout(retryTimerRef.current)
-            retryTimerRef.current = window.setTimeout(() => void processQueue(), 2500)
-          }
+          savePendingQueue(queueRef.current)
+          setSyncStatus('error')
+          window.clearTimeout(retryTimerRef.current)
+          retryTimerRef.current = window.setTimeout(() => void processQueue(), retryDelay(mut.retries))
           return
         }
       }
-      setSyncStatus(dropped ? 'error' : 'synced')
+      if (dropped) setSyncStatus('error')
+      else setSyncStatus(v2AvailableRef.current === false ? 'synced' : 'synced')
     } finally {
       processingRef.current = false
     }
@@ -324,6 +395,7 @@ export default function App() {
   const enqueue = useCallback(
     (mut) => {
       queueRef.current.push({ id: makeId(), retries: 0, ...mut })
+      savePendingQueue(queueRef.current)
       void processQueue()
     },
     [processQueue],
@@ -333,6 +405,8 @@ export default function App() {
   const commitApp = useCallback(
     (next, { undo = true, ops = null, patchOverride } = {}) => {
       const prev = snapshot()
+      localSeqRef.current += 1
+      editUntilRef.current = Date.now() + REMOTE_HOLD_MS
       if (undo) {
         undoRef.current.push(prev)
         if (undoRef.current.length > 40) undoRef.current.shift()
@@ -434,6 +508,13 @@ export default function App() {
       rosterVersionRef.current = rosterData.version || 0
       matchVersionRef.current = matchData.version || 0
 
+      // 새로고침 전에 보내지 못한 변경이 있으면 서버 상태로 화면을 덮지 않는다.
+      // 화면(로컬 캐시)이 최신이고, 큐는 곧바로 재전송된다(#19).
+      if (queueRef.current.length) {
+        setSyncStatus('pending')
+        return
+      }
+
       if (rosterData.roster && matchData.match) {
         adoptServer(normalizeRoster(rosterData.roster), normalizeMatch(matchData.match, today))
         setSyncStatus('synced')
@@ -489,12 +570,26 @@ export default function App() {
     }
   }, [adoptServer])
 
+  // 미뤄둔 원격 변경을 지금 반영한다(편집이 멈췄거나 화면을 옮길 때).
+  const flushPendingRemote = useCallback(() => {
+    const pending = pendingRemoteRef.current
+    if (!pending) return
+    pendingRemoteRef.current = null
+    rosterVersionRef.current = Math.max(rosterVersionRef.current, pending.rosterVersion || 0)
+    matchVersionRef.current = Math.max(matchVersionRef.current, pending.matchVersion || 0)
+    adoptServer(pending.roster, pending.match)
+    showToast(`다른 기기 변경 반영${pending.summary ? ` · ${pending.summary}` : ''}`, 2600)
+  }, [adoptServer, showToast])
+
   const pullState = useCallback(async () => {
     if (document.hidden || dragRef.current || queueRef.current.length || processingRef.current) return
     if (v2AvailableRef.current === null) {
       await initSync()
       return
     }
+    // 요청을 보낸 시점의 로컬 편집 세대. 응답이 오는 사이 내가 편집했으면
+    // 이 응답은 내 편집보다 오래된 것이므로 화면에 반영하지 않는다(#16).
+    const seqAtStart = localSeqRef.current
     try {
       if (v2AvailableRef.current) {
         const date = matchRef.current.date
@@ -505,26 +600,46 @@ export default function App() {
         if (!rosterRes.ok || !matchRes.ok) throw new Error('poll failed')
         const rosterData = await rosterRes.json()
         const matchData = await matchRes.json()
+        if (localSeqRef.current !== seqAtStart) return
+        if (dragRef.current || queueRef.current.length || processingRef.current) return
         let nextRoster = rosterRef.current
         let nextMatch = matchRef.current
-        let changed = false
-        if (rosterData.roster && (rosterData.version || 0) > rosterVersionRef.current) {
-          rosterVersionRef.current = rosterData.version
+        let rosterVersion = rosterVersionRef.current
+        let matchVersion = matchVersionRef.current
+        if (rosterData.roster && (rosterData.version || 0) > rosterVersion) {
+          rosterVersion = rosterData.version
           nextRoster = normalizeRoster(rosterData.roster)
-          changed = true
         }
-        if (matchData.match && (matchData.version || 0) > matchVersionRef.current) {
-          matchVersionRef.current = matchData.version
+        if (matchData.match && (matchData.version || 0) > matchVersion) {
+          matchVersion = matchData.version
           nextMatch = normalizeMatch(matchData.match, date)
-          changed = true
         }
-        if (changed && !dragRef.current && !queueRef.current.length) {
+        const gameChanged = matchVersion > matchVersionRef.current
+        const rosterChanged = rosterVersion > rosterVersionRef.current
+        if (gameChanged || rosterChanged) {
+          const summary = gameChanged ? describeRemoteChange(matchRef.current, nextMatch) : '명단'
+          if (Date.now() < editUntilRef.current && gameChanged) {
+            // 내가 편집 중인 동안에는 반영을 미루고 알림만 남긴다(#17).
+            pendingRemoteRef.current = {
+              roster: nextRoster,
+              match: nextMatch,
+              rosterVersion,
+              matchVersion,
+              summary,
+            }
+            showToast(`다른 기기에서 ${summary || '변경'} · 편집 멈추면 반영`, 2600)
+            return
+          }
+          rosterVersionRef.current = rosterVersion
+          matchVersionRef.current = matchVersion
           adoptServer(nextRoster, nextMatch)
+          showToast(`다른 기기에서 ${summary || '변경'} 반영`, 2600)
         }
       } else {
         const res = await fetch(SYNC_API_URL, { cache: 'no-store' })
         if (!res.ok) throw new Error('poll failed')
         const data = await res.json()
+        if (localSeqRef.current !== seqAtStart) return
         if (
           Array.isArray(data.players) &&
           data.players.length &&
@@ -546,20 +661,37 @@ export default function App() {
     } catch {
       if (!queueRef.current.length) setSyncStatus('error')
     }
-  }, [adoptServer, initSync])
+  }, [adoptServer, initSync, showToast])
 
   useEffect(() => {
-    void initSync()
+    // 지난번에 보내지 못한 변경을 이어서 보낸다(#19).
+    const pending = loadPendingQueue()
+    if (pending.length) {
+      queueRef.current = pending
+      setSyncStatus('pending')
+    }
+    void (async () => {
+      await initSync()
+      if (queueRef.current.length) void processQueue()
+    })()
     const timer = window.setInterval(() => void pullState(), POLL_INTERVAL_MS)
+    // 편집이 멈추면 미뤄둔 다른 기기 변경을 반영한다(#17).
+    const flushTimer = window.setInterval(() => {
+      if (!pendingRemoteRef.current) return
+      if (Date.now() < editUntilRef.current) return
+      if (dragRef.current || queueRef.current.length || processingRef.current) return
+      flushPendingRemote()
+    }, 700)
     const onVisible = () => {
       if (!document.hidden) void pullState()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(timer)
+      window.clearInterval(flushTimer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [initSync, pullState])
+  }, [initSync, pullState, flushPendingRemote, processQueue])
 
   // 현재 포인터 좌표가 어느 드롭 영역 위인지 판정
   const zoneAt = useCallback((clientX, clientY) => {
@@ -598,9 +730,17 @@ export default function App() {
     return best
   }, [])
 
+  dragApiRef.current = { commitPlayers, showToast, markLanded, zoneAt }
+
   // 드래그 중 전역 포인터 이동/종료 처리
+  // 리스너는 처음 한 번만 붙인다. 예전에는 렌더마다(포인터가 움직일 때마다) 리스너를
+  // 떼었다 붙여서 빠르게 연속 배치하면 pointerup 을 놓쳐 말이 제자리로 돌아갔다(#16).
   useEffect(() => {
-    if (!drag) return
+    const api = () => dragApiRef.current
+    const commitPlayers = (...args) => api().commitPlayers(...args)
+    const showToast = (...args) => api().showToast(...args)
+    const markLanded = (...args) => api().markLanded(...args)
+    const zoneAt = (...args) => api().zoneAt(...args)
 
     const onMove = (e) => {
       const current = dragRef.current
@@ -692,6 +832,7 @@ export default function App() {
 
     const onUp = (e) => {
       const current = dragRef.current
+      if (!current || (e.pointerId != null && current.pointerId != null && e.pointerId !== current.pointerId)) return
       finish()
       // 캐러셀 스크롤은 놓은 뒤에도 관성으로 조금 더 흐르게 (네이티브 느낌 유지)
       if (current?.mode === 'scroll' && current.gridEl && Math.abs(current.velX || 0) > 0.25) {
@@ -704,7 +845,15 @@ export default function App() {
         }
         requestAnimationFrame(step)
       }
-      if (!current || current.mode !== 'drag' || !current.moved) return
+      if (!current || current.mode !== 'drag' || !current.moved) {
+        // 이동 이벤트를 놓쳤어도 실제로 좌표가 움직였으면 드롭으로 본다(빠른 연속 배치).
+        const movedFar = current && Math.hypot(e.clientX - current.startX, e.clientY - current.startY) > 6
+        if (!current || current.mode !== 'drag' || !current.moved) {
+          if (!movedFar) return
+          current.mode = 'drag'
+          current.moved = true
+        }
+      }
 
       // 실제로 움직인 드래그 뒤에는 더블탭 판정을 초기화한다
       lastTapRef.current = null
@@ -727,7 +876,11 @@ export default function App() {
               : p,
           ),
         )
-        showToast(converted ? `✓ ${player.name} · 불참 → 참석 · 필드 배치` : `✓ ${player.name} · 필드 배치`)
+        if (isGoalkeeper(matchRef.current, quarterRef.current, player.id)) {
+          showToast(`⚠ ${player.name} · GK 자리 · 출전 0`, 2200)
+        } else {
+          showToast(converted ? `✓ ${player.name} · 불참 → 참석 · 필드 배치` : `✓ ${player.name} · 필드 배치`)
+        }
         markLanded(current.id, 14)
         return
       }
@@ -749,9 +902,25 @@ export default function App() {
         return
       }
 
-      // 3) 참석 영역에 놓기 — 불참 선수는 참석으로 바뀌고, 필드 선수는 벤치로 돌아온다
+      // 3) 참석 영역에 놓기 — 불참 선수는 참석으로 바뀌고, 필드 선수는 벤치로 돌아온다.
+      //    이미 참석 명단에 있는 선수를 다른 말 위에 놓으면 도착 순서를 옮긴다.
       if (zone === 'attending') {
         if (player.group === GROUP.ATTENDING && !player.pos) {
+          const target = dropTargetAt(e.clientX, e.clientY)
+          const next = target && target.id !== current.id
+            ? reorderAttendance(matchRef.current, current.id, target.id, target.after)
+            : null
+          if (next) {
+            commitApp({
+              roster: rosterRef.current,
+              match: next,
+              quarter: quarterRef.current,
+              players: playersRef.current,
+            })
+            showToast(`✓ ${player.name} · 도착 순서 ${target.after ? '뒤' : '앞'}로 이동`)
+            markLanded(current.id, 10)
+            return
+          }
           showToast(`${player.name} · 이미 참석 명단`)
           markLanded(current.id, 6)
           return
@@ -788,7 +957,7 @@ export default function App() {
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onCancel)
     }
-  })
+  }, [])
 
   // 키보드: Ctrl/⌘+Z 되돌리기
   useEffect(() => {
@@ -828,6 +997,7 @@ export default function App() {
 
     const next = {
       id: player.id,
+      pointerId: e.pointerId,
       source,
       pointerType: e.pointerType || 'mouse',
       isCarousel,
@@ -846,6 +1016,7 @@ export default function App() {
 
   const switchQuarter = (nextQuarter) => {
     if (nextQuarter === quarterRef.current) return
+    if (pendingRemoteRef.current) flushPendingRemote()
     applyState({
       roster: rosterRef.current,
       match: matchRef.current,
@@ -856,6 +1027,7 @@ export default function App() {
 
   const switchDate = async (date) => {
     if (!isValidDateKey(date) || date === matchRef.current.date) return
+    if (pendingRemoteRef.current) flushPendingRemote()
     let nextMatch = matchesCacheRef.current[date] || null
     if (v2AvailableRef.current) {
       try {
@@ -1094,6 +1266,14 @@ export default function App() {
   const countClass =
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
   const badgeMap = useMemo(() => buildBadgeMap(match), [match])
+  // 참석 명단 정렬·순번에 쓰는 출석(도착) 순서
+  const attendOrder = useMemo(() => {
+    const map = {}
+    attendanceOrder(match).forEach((id, index) => {
+      map[id] = index + 1
+    })
+    return map
+  }, [match])
   const hiddenPlayers = useMemo(() => roster.filter((r) => r.hidden), [roster])
 
   const draggedPlayer = drag ? players.find((p) => p.id === drag.id) : null
@@ -1128,11 +1308,23 @@ export default function App() {
           <span className={`field-counter ${countClass}`} title="작전판에 올라간 선수 수">
             <span className="counter-label">필드</span>
             <strong className="counter-num">{onPitchCount}</strong>
-            <span className="counter-unit">/ {FIELD_TARGET}명</span>
+            <span className="counter-unit">/ {FIELD_TARGET}<span className="counter-suffix">명</span></span>
           </span>
-          <span className={`sync-badge sync-${syncStatus}`} data-sync={syncStatus}>
+          <button
+            type="button"
+            className={`sync-badge sync-${syncStatus}`}
+            data-sync={syncStatus}
+            onClick={() => {
+              if (syncStatus !== 'error' && syncStatus !== 'pending') return
+              window.clearTimeout(retryTimerRef.current)
+              for (const mut of queueRef.current) mut.retries = 0
+              setSyncStatus('saving')
+              void processQueue()
+            }}
+            title={syncStatus === 'error' || syncStatus === 'pending' ? '눌러서 지금 다시 저장' : '동기화 상태'}
+          >
             {SYNC_LABEL[syncStatus]}
-          </span>
+          </button>
         </div>
 
         <div className="actions">
@@ -1264,6 +1456,7 @@ export default function App() {
         onPointerDown={startDrag}
         landedId={landedId}
         badgeMap={badgeMap}
+        attendOrder={attendOrder}
       >
         <RecordPanel
           match={match}

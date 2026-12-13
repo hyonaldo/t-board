@@ -30,6 +30,8 @@ body,
   --accent-soft: rgba(47, 111, 240, 0.18);
   --green: #22c55e;
   --amber: #f59e0b;
+  /* 출전 숫자 포인트 컬러 (기록 표 '출전' + 작전판 말 배지 = 같은 의미) */
+  --play-accent: #4ade80;
 }
 
 /* ---------------- 전체 레이아웃 ---------------- */
@@ -103,6 +105,8 @@ body,
   align-items: center;
   gap: 8px;
   margin-left: 2px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 
 .field-counter {
@@ -114,6 +118,9 @@ body,
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--line-strong);
   transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  /* 390px에서 '11 / 11명'이 두 줄로 접히지 않게 한다(#21) */
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .field-counter .counter-label {
@@ -152,6 +159,15 @@ body,
   background: rgba(255, 255, 255, 0.07);
   color: #9fb0c4;
   white-space: nowrap;
+  /* 오류·대기 상태에서는 눌러서 바로 재시도할 수 있는 버튼이다(#19) */
+  border: 0;
+  font-family: inherit;
+  cursor: default;
+}
+
+.sync-badge.sync-error,
+.sync-badge.sync-pending {
+  cursor: pointer;
 }
 
 .sync-badge.sync-synced {
@@ -167,6 +183,11 @@ body,
 .sync-badge.sync-error {
   background: rgba(239, 68, 68, 0.2);
   color: #fca5a5;
+}
+
+.sync-badge.sync-pending {
+  background: rgba(234, 179, 8, 0.2);
+  color: #fde68a;
 }
 
 .actions {
@@ -1452,6 +1473,16 @@ body,
   -webkit-user-select: text;
   color-scheme: dark;
 }
+.match-date-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 132px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.match-date { width: 100%; flex: 0 1 auto; }
+.match-date-short { display: none; }
 .match-date { width: 132px; flex: 0 1 auto; }
 .match-opp { width: 104px; flex: 0 1 auto; }
 .match-vs { color: var(--muted); font-weight: 700; }
@@ -1509,7 +1540,10 @@ body,
 .zone-labels::before { top: 33.33%; }
 .zone-labels::after { top: 66.66%; }
 
-/* 출전 총합 배지 (말 모서리, 텍스트 내용에는 안 들어감) */
+/* 출전 총합 배지 / 도착 순서 배지 (말 모서리, 텍스트 내용에는 안 들어감) */
+/* 같은 숫자라도 의미가 다르다:
+   - 도착 순서(참석 명단): 지금까지의 기본 흰 배지
+   - 출전 쿼터(작전판, 불참): 기록 표 '출전' 숫자와 같은 민트색 */
 .token { position: relative; }
 .token-on-pitch { position: absolute; }
 .token[data-badge]::after {
@@ -1530,6 +1564,58 @@ body,
   text-align: center;
   pointer-events: none;
   z-index: 2;
+}
+.token[data-badge][data-badge-kind="play"]::after {
+  background: var(--play-accent);
+  color: #062e26;
+  border-color: rgba(6, 46, 38, 0.55);
+}
+
+/* 작전판 말의 4칸 에너지 게이지 (남은 출전 여유). 0.5칸은 반만 채운다. */
+/* 말 하단 중앙, 말 폭의 절반 남짓한 작은 4칸 게이지 (말 테두리에 살짝 걸친다) */
+.token .energy {
+  position: absolute;
+  bottom: -3px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 1.5px;
+  padding: 1px 1.5px;
+  border-radius: 3px;
+  background: rgba(2, 14, 9, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.token .energy-cell {
+  display: block;
+  width: 5px;
+  height: 3.5px;
+  border-radius: 0.5px;
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+
+.token .energy-cell b {
+  display: block;
+  height: 100%;
+  background: var(--play-accent);
+  box-shadow: 0 0 3px rgba(74, 222, 128, 0.75);
+}
+
+@media (max-width: 860px) {
+  .token .energy {
+    bottom: -2px;
+    gap: 1px;
+    padding: 0.5px 1px;
+  }
+  .token .energy-cell {
+    width: 4px;
+    height: 3px;
+  }
 }
 .token-dragging { position: fixed; }
 
@@ -1618,6 +1704,8 @@ body,
 }
 .stat-btn { width: 24px; height: 24px; line-height: 1; }
 .play-btn { padding: 3px 8px; }
+/* 기록 표 '출전' 숫자는 말의 출전 배지와 같은 민트색 */
+.play-btn { color: var(--play-accent); border-color: rgba(74, 222, 128, 0.45); }
 .stat-btn:active, .play-btn:active { background: rgba(47, 111, 240, 0.35); }
 .opp-score-row {
   display: flex;
@@ -1701,7 +1789,35 @@ body,
     gap: 4px;
     font-size: 11px;
   }
-  .match-date { width: 118px; padding: 4px 5px; }
+  /* 390px 이하: 날짜 입력이 눌려 '12/13/202'로 잘리고 달력 아이콘이 숫자를 덮던 문제(#21).
+     좁은 화면에서는 '12.13'만 보여주고, 투명한 날짜 입력을 그 위에 겹쳐 탭하면 달력이 열린다. */
+  .match-date-field { width: 84px; flex: 0 0 auto; }
+  .match-date {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    padding: 0;
+    border: 0;
+  }
+  .match-date-short {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    padding: 4px 2px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.06);
+    color: #eef3f8;
+    font-size: 11.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .field-counter { padding: 4px 8px; }
+  .counter-suffix { display: none; }
   .match-opp { width: 72px; padding: 4px 5px; }
   .quarter-chip { padding: 4px 6px; }
   .match-total { display: none; }
@@ -1722,6 +1838,6 @@ body,
   /* 아주 좁으면 상단 바가 접히지 않게 짧은 라벨로 되돌린다 */
   .btn-label.btn-label-import { display: none; }
   .btn-label-import-short { display: inline; }
-  .match-date { width: 108px; }
+  .match-date-field { width: 76px; }
   .match-opp { width: 58px; }
 }

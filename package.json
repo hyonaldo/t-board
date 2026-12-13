@@ -10,7 +10,11 @@
     "test:regression": "node tests/regression.mjs",
     "test:parse": "node tests/parse.test.mjs",
     "test:record": "node tests/record.test.mjs",
-    "test:worker": "node tests/worker.test.mjs"
+    "test:worker": "node tests/worker.test.mjs",
+    "test:capture": "node tests/capture.test.mjs",
+    "test:sync": "node tests/sync.test.mjs",
+    "test:issues": "ONLY=issues node tests/regression.mjs",
+    "test:unit": "node tests/record.test.mjs && node tests/capture.test.mjs && node tests/sync.test.mjs && node tests/worker.test.mjs && node tests/parse.test.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

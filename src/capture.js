@@ -1,5 +1,5 @@
-import { GROUP, fitTextToWidth, isGuestPlayer, posYToScreenY } from './board'
-import { OWN_GOAL_ID, attendanceOrder, matchScore, playerTotals, quarterScore } from './record'
+import { GROUP, fitTextToWidth, isGuestPlayer, posYToScreenY } from './board.js'
+import { OWN_GOAL_ID, attendanceOrder, matchScore, playerTotals, quarterScore } from './record.js'
 
 const TOKEN_COLORS = {
   [GROUP.ATTENDING]: ['#5b9bf8', '#1d4ed8', '#ffffff'],
@@ -239,6 +239,63 @@ export async function saveBoardImage(pitchEl, players) {
   return blob
 }
 
+// 미니 작전판 말 배치 계산 — 그림과 테스트가 같은 값을 쓰도록 순수 함수로 분리한다(#22).
+// 말 반지름보다 두 말 사이 거리가 가까우면(특히 수비 라인·골키퍼) 서로 조금씩 밀어
+// 최소 간격을 확보한다. 포메이션은 몇 px만 움직이고, 이름이 서로 가려지지 않는다.
+export function layoutMiniPitchTokens(positions, entries, w, h) {
+  const radius = Math.max(16, Math.min(28, w * 0.052))
+  const minDist = radius * 2 + 2
+  const pad = radius + 5
+  const items = []
+  for (const [id, pos] of Object.entries(positions || {})) {
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) continue
+    const entry = entries.get(id)
+    if (!entry) continue
+    items.push({
+      id,
+      name: entry.name,
+      guest: Boolean(entry.guest),
+      cx: (pos.x / 100) * w,
+      cy: (posYToScreenY(pos.y) / 100) * h,
+    })
+  }
+  for (let iter = 0; iter < 120; iter += 1) {
+    let moved = false
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i]
+        const b = items[j]
+        let dx = b.cx - a.cx
+        let dy = b.cy - a.cy
+        let dist = Math.hypot(dx, dy)
+        if (dist >= minDist) continue
+        if (dist < 0.001) {
+          dx = 0
+          dy = 1
+          dist = 1
+        }
+        const push = (minDist - dist) / 2 + 0.5
+        a.cx -= (dx / dist) * push
+        a.cy -= (dy / dist) * push
+        b.cx += (dx / dist) * push
+        b.cy += (dy / dist) * push
+        moved = true
+      }
+    }
+    for (const t of items) {
+      t.cx = Math.min(w - pad, Math.max(pad, t.cx))
+      t.cy = Math.min(h - pad, Math.max(pad, t.cy))
+    }
+    if (!moved) break
+  }
+  return items.map((t) => ({
+    ...t,
+    r: radius,
+    fontSize: Math.max(10, Math.round(radius * 0.5)),
+    labelWidth: Math.round(radius * 1.72),
+  }))
+}
+
 function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
   const nameOf = new Map(roster.map((r) => [r.id, r]))
   ctx.save()
@@ -260,14 +317,12 @@ function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
   // 페널티 박스 (아래쪽 우리 골대)
   ctx.strokeRect(x + w * 0.22, y + h * 0.68, w * 0.56, h * 0.3)
   ctx.strokeRect(x + w * 0.37, y + h * 0.86, w * 0.26, h * 0.12)
-  const positions = match.quarters[quarter].positions
-  for (const [id, pos] of Object.entries(positions)) {
-    const r = nameOf.get(id)
-    if (!r) continue
-    const cx = x + (pos.x / 100) * w
-    const cy = y + (posYToScreenY(pos.y) / 100) * h
-    const radius = Math.max(20, w * 0.062)
-    const [light, dark, textColor] = TOKEN_COLORS[r.guest ? 'guest' : GROUP.ATTENDING]
+  const tokens = layoutMiniPitchTokens(match.quarters[quarter].positions, nameOf, w, h)
+  for (const token of tokens) {
+    const { id, name, guest, cx: relX, cy: relY, r: radius, fontSize, labelWidth } = token
+    const cx = x + relX
+    const cy = y + relY
+    const [light, dark, textColor] = TOKEN_COLORS[guest ? 'guest' : GROUP.ATTENDING]
     const grad = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.15, cx, cy, radius)
     grad.addColorStop(0, light)
     grad.addColorStop(1, dark)
@@ -278,11 +333,17 @@ function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
     ctx.strokeStyle = 'rgba(255,255,255,0.9)'
     ctx.lineWidth = 2
     ctx.stroke()
-    ctx.fillStyle = textColor
-    ctx.font = `700 ${Math.max(11, radius * 0.52)}px -apple-system, "Apple SD Gothic Neo", sans-serif`
+    ctx.font = `700 ${fontSize}px -apple-system, "Apple SD Gothic Neo", sans-serif`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(r.name, cx, cy + 0.5)
+    const label = fitCanvasText(ctx, name, labelWidth)
+    // 이름이 배경 잔디에 묻히지 않게 어두운 테두리를 한 번 두른다.
+    ctx.lineWidth = 3
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'
+    ctx.strokeText(label, cx, cy + 0.5)
+    ctx.fillStyle = textColor
+    ctx.fillText(label, cx, cy + 0.5)
+    void id
   }
   ctx.restore()
 }
