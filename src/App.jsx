@@ -1695,7 +1695,6 @@ export default function App() {
           pairTargetId={pairTargetId}
           onPointerDown={startDrag}
           badgeMap={badgeMap}
-          attendOrder={attendOrder}
         />
       </main>
 
