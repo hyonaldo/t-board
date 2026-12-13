@@ -1541,8 +1541,11 @@ async function featureOrderAndColor(browser) {
     JSON.stringify(afterNormal) === JSON.stringify(initial),
     JSON.stringify(afterNormal))
 
-  // '순서' 편집 버튼으로 편집 모드 진입 후 순서 이동: a1(1번)을 g1(5번) 위로 끌어 놓는다
+  // '도착 순서 편집' 버튼으로 편집 모드 진입 후 순서 이동: a1(1번)을 g1(5번) 위로 끌어 놓는다
   const editBtn = page.locator('[data-testid="order-edit-btn"]')
+  check('편집 버튼명이 정확히 "도착 순서 편집"',
+    (await editBtn.innerText()).trim() === '도착 순서 편집',
+    await editBtn.innerText())
   await editBtn.click()
   await sleep(250)
   check('순서 버튼 클릭 시 편집 모드 진입',
@@ -1594,7 +1597,7 @@ async function featureOrderAndColor(browser) {
   check('불참 영역은 기존 정렬 유지',
     JSON.stringify(absentOrder) === JSON.stringify(['gabs', 'abs1', 'abs2']), JSON.stringify(absentOrder))
 
-  // 작전판에 올린 선수는 도착 순서 고정 번호(작게)와 에너지칸(1Q 출전 → 3칸)을 함께 표시(#27)
+  // 작전판에 올린 선수는 도착 번호 없이 에너지칸(1Q 출전 → 3칸)만 표시하고, 벤치 나머지 번호는 안 당겨짐
   await dragTo(page, zoneToken('attending', 'a2'), await pitchPoint(page, 30, 60))
   const onPitch = await page.evaluate(() => {
     const el = document.querySelector('.pitch [data-player-id="a2"]')
@@ -1602,8 +1605,8 @@ async function featureOrderAndColor(browser) {
       ? { badge: el.getAttribute('data-badge'), badgeKind: el.getAttribute('data-badge-kind'), energy: el.getAttribute('data-energy') }
       : null
   })
-  check('필드에 올려도 본인 도착 순서 번호(1)와 에너지칸(3칸) 함께 표시',
-    onPitch?.badge === '1' && onPitch?.badgeKind === 'order' && onPitch?.energy === '3',
+  check('필드 말에는 도착 번호 미표시, 에너지칸(3칸)만 표시',
+    onPitch?.badge === null && onPitch?.energy === '3',
     JSON.stringify(onPitch))
   check('필드로 간 선수가 빠져도 벤치 나머지 번호가 당겨지지 않음(2·3·4·5)',
     JSON.stringify((await benchOrder()).map(([, n]) => n)) === JSON.stringify(['2', '3', '4', '5']),
@@ -1706,8 +1709,8 @@ async function featureEnergyGauge(browser) {
     check(`${label}: 게이지는 말 하단 중앙·폭의 절반 남짓`,
       full && !full.overlapName && full.centered && full.atBottom && full.ratio >= 0.4 && full.ratio <= 0.75,
       JSON.stringify(full))
-    check(`${label}: 작전판 말에도 도착 순서 고정 번호가 표시된다`,
-      full?.energy !== null && (await page.locator('.pitch .token[data-badge][data-badge-kind="order"]').count()) === 5)
+    check(`${label}: 작전판 말에는 도착 번호가 표시되지 않는다`,
+      full?.energy !== null && (await page.locator('.pitch .token[data-badge]').count()) === 0)
     const benchToken = await page.evaluate(() => {
       const el = document.querySelector('[data-zone="attending"] .token')
       if (!el) return null

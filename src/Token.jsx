@@ -104,8 +104,6 @@ export function PairToken({
   sub,
   baseEnergy = null,
   subEnergy = null,
-  baseOrder = null,
-  subOrder = null,
   onPointerDown,
   ghost = false,
   floating = false,
@@ -126,17 +124,13 @@ export function PairToken({
       data-pair-sub={sub.id}
       data-pair-energy-base={baseEnergy == null ? undefined : baseEnergy}
       data-pair-energy-sub={subEnergy == null ? undefined : subEnergy}
-      data-pair-order-base={baseOrder == null ? undefined : baseOrder}
-      data-pair-order-sub={subOrder == null ? undefined : subOrder}
       aria-label={`${base.name} / ${sub.name} 교체 페어 · ${base.name} ${playText(4 - (baseEnergy ?? 4))}Q · ${sub.name} ${playText(4 - (subEnergy ?? 4))}Q · 눌러서 옮기기, 두 번 탭하면 분리`}
       onPointerDown={onPointerDown ? (e) => onPointerDown(e, base, source) : undefined}
     >
       <span className={`pair-half pair-base ${baseClass}`}>
-        {baseOrder != null && <span className="pair-order pair-order-base" aria-hidden="true">{baseOrder}</span>}
         <span className="token-name">{base.name}</span>
       </span>
       <span className={`pair-half pair-sub ${subClass}`}>
-        {subOrder != null && <span className="pair-order pair-order-sub" aria-hidden="true">{subOrder}</span>}
         <span className="token-name">{sub.name}</span>
       </span>
       <span className="pair-divider" aria-hidden="true" />

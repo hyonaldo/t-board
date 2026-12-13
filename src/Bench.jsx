@@ -145,7 +145,7 @@ export default function Bench({
               onClick={onToggleOrderEdit}
               title={orderEdit ? '도착 순서 저장' : '도착 순서 편집'}
             >
-              {orderEdit ? '완료' : '순서'}
+              {orderEdit ? '완료' : '도착 순서 편집'}
             </button>
           ) : null
         }
