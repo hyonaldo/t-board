@@ -81,6 +81,7 @@ export default function Pitch({
   onPointerDown,
   onBackgroundPointerDown,
   badgeMap = {},
+  attendOrder = {},
   children,
 }) {
   const onPitch = players.filter((p) => p.pos)
@@ -126,7 +127,9 @@ export default function Pitch({
             player={p}
             className="token-on-pitch"
             source="pitch"
-            // 말 위 숫자 대신 4칸 에너지 (남은 에너지 = 4 - 출전 Q횟수)
+            // 도착 순서 고정 번호(우상단 작게) + 4칸 에너지(하단)
+            badge={attendOrder[p.id] != null ? String(attendOrder[p.id]) : null}
+            badgeKind="order"
             energy={energyOf(p.id)}
             landed={landedId === p.id}
             ghost={dragMoved && dragPlayerId === p.id}
@@ -147,6 +150,8 @@ export default function Pitch({
               className="token-on-pitch"
               baseEnergy={energyOf(p.id)}
               subEnergy={energyOf(sub.id)}
+              baseOrder={attendOrder[p.id] != null ? String(attendOrder[p.id]) : null}
+              subOrder={attendOrder[sub.id] != null ? String(attendOrder[sub.id]) : null}
               landed={landedId === p.id || landedId === sub.id}
               ghost={isDragging(p)}
               mergeTarget={false}

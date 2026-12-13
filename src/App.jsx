@@ -182,6 +182,9 @@ export default function App() {
   const [pairTargetId, setPairTargetId] = useState(null)
   // 교체 페어 분리 선택창 (롱프레스)
   const [pairMenu, setPairMenu] = useState(null)
+  // 도착 순서 편집 모드(#27): 편집 모드에서만 벤치 안 드래그로 순서 변경, 완료 시 서버 저장
+  const [orderEdit, setOrderEdit] = useState(false)
+  const [orderDraft, setOrderDraft] = useState(null)
 
   const pitchRef = useRef(null)
   const zoneRefs = {
@@ -210,6 +213,8 @@ export default function App() {
   const pressTimerRef = useRef(0)
   const pairTargetRef = useRef(null)
   const pairMenuRef = useRef(null)
+  const orderEditRef = useRef(false)
+  const orderDraftRef = useRef(null)
   const recordedIdsRef = useRef(new Set())
   // 로컬 편집 세대 번호: 폴링 응답이 내 편집보다 오래된 것인지 판단한다(#16·#17).
   const localSeqRef = useRef(0)
@@ -223,6 +228,8 @@ export default function App() {
   rosterRef.current = roster
   matchRef.current = match
   quarterRef.current = quarter
+  orderEditRef.current = orderEdit
+  orderDraftRef.current = orderDraft
 
   const showToast = useCallback((message, ms = 1800) => {
     setToast(message)
@@ -1055,20 +1062,25 @@ export default function App() {
           return
         }
         if (player.group === GROUP.ATTENDING && !player.pos) {
-          const target = dropTargetAt(e.clientX, e.clientY)
-          const next = target && target.id !== current.id
-            ? reorderAttendance(matchRef.current, current.id, target.id, target.after)
-            : null
-          if (next) {
-            commitApp({
-              roster: rosterRef.current,
-              match: next,
-              quarter: quarterRef.current,
-              players: playersRef.current,
-            })
-            showToast(`✓ ${player.name} · 도착 순서 ${target.after ? '뒤' : '앞'}로 이동`)
-            markLanded(current.id, 10)
-            return
+          // 도착 순서 변경은 '순서' 편집 모드에서만 가능(#27). 평소 모드에서는 순서 변경 불가.
+          if (orderEditRef.current) {
+            const target = dropTargetAt(e.clientX, e.clientY)
+            if (target && target.id !== current.id) {
+              const baseOrder = orderDraftRef.current || attendanceOrder(matchRef.current)
+              if (baseOrder.includes(current.id) && baseOrder.includes(target.id)) {
+                const nextOrder = baseOrder.filter((id) => id !== current.id)
+                let idx = nextOrder.indexOf(target.id)
+                if (idx >= 0) {
+                  if (target.after) idx += 1
+                  nextOrder.splice(idx, 0, current.id)
+                  orderDraftRef.current = nextOrder
+                  setOrderDraft(nextOrder)
+                  showToast(`✓ ${player.name} · 도착 순서 ${target.after ? '뒤' : '앞'}로 이동`)
+                  markLanded(current.id, 10)
+                  return
+                }
+              }
+            }
           }
           showToast(`${player.name} · 이미 참석 명단`)
           markLanded(current.id, 6)
@@ -1213,6 +1225,10 @@ export default function App() {
 
   const switchDate = async (date) => {
     if (!isValidDateKey(date) || date === matchRef.current.date) return
+    if (orderEditRef.current) {
+      setOrderEdit(false)
+      setOrderDraft(null)
+    }
     if (pendingRemoteRef.current) flushPendingRemote()
     let nextMatch = matchesCacheRef.current[date] || null
     if (v2AvailableRef.current) {
@@ -1465,14 +1481,49 @@ export default function App() {
   // 불참 말의 '!' 경고: 오늘 기록(출전·골·어시)이 남은 선수
   const recordedIds = useMemo(() => buildRecordedIds(match), [match])
   recordedIdsRef.current = recordedIds
-  // 참석 명단 정렬·순번에 쓰는 출석(도착) 순서
+  // 도착 순서 편집 모드 토글(#27): 켜면 드래프트 편집, 다시 누르면 서버 저장
+  const toggleOrderEdit = useCallback(() => {
+    if (!orderEditRef.current) {
+      const initialOrder = attendanceOrder(matchRef.current)
+      orderDraftRef.current = initialOrder
+      setOrderDraft(initialOrder)
+      setOrderEdit(true)
+      showToast('순서 편집 모드 · 말을 끌어 순서를 바꾼 뒤 완료를 누르세요', 2400)
+      return
+    }
+    const draft = orderDraftRef.current
+    const currentOrder = attendanceOrder(matchRef.current)
+    orderEditRef.current = false
+    orderDraftRef.current = null
+    setOrderEdit(false)
+    setOrderDraft(null)
+    if (draft && draft.length && JSON.stringify(draft) !== JSON.stringify(currentOrder)) {
+      const nextMatch = normalizeMatch(matchRef.current, matchRef.current.date)
+      nextMatch.attendance = {}
+      draft.forEach((id, i) => {
+        nextMatch.attendance[id] = i + 1
+      })
+      commitApp({
+        roster: rosterRef.current,
+        match: nextMatch,
+        quarter: quarterRef.current,
+        players: playersRef.current,
+      })
+      showToast('✓ 도착 순서를 저장했습니다')
+    } else {
+      showToast('도착 순서 편집을 마쳤습니다')
+    }
+  }, [commitApp, showToast])
+
+  // 참석 명단 정렬·순번 및 필드 말 표시용 출석(도착) 순서 (선수별 고정)
   const attendOrder = useMemo(() => {
+    const order = orderEdit && orderDraft ? orderDraft : attendanceOrder(match)
     const map = {}
-    attendanceOrder(match).forEach((id, index) => {
+    order.forEach((id, index) => {
       map[id] = index + 1
     })
     return map
-  }, [match])
+  }, [match, orderEdit, orderDraft])
   const hiddenPlayers = useMemo(() => roster.filter((r) => r.hidden), [roster])
 
   const draggedPlayer = drag ? players.find((p) => p.id === drag.id) : null
@@ -1644,6 +1695,7 @@ export default function App() {
           pairTargetId={pairTargetId}
           onPointerDown={startDrag}
           badgeMap={badgeMap}
+          attendOrder={attendOrder}
         />
       </main>
 
@@ -1658,6 +1710,8 @@ export default function App() {
         badgeMap={badgeMap}
         attendOrder={attendOrder}
         recordedIds={recordedIds}
+        orderEdit={orderEdit}
+        onToggleOrderEdit={toggleOrderEdit}
       >
         <RecordPanel
           match={match}
