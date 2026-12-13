@@ -133,6 +133,23 @@ export function normalizeToHalfCourt(list) {
   return { players: next, changed }
 }
 
+// 좌표 폭을 넘는 글자는 말줄임(…)으로 잘라 겹침을 막는다 (상대팀 이름 30자 등)
+export function fitTextToWidth(text, maxWidth, measure) {
+  const s = String(text ?? '')
+  if (!s || maxWidth <= 0) return ''
+  if (measure(s) <= maxWidth) return s
+  const ell = '…'
+  if (measure(ell) > maxWidth) return ''
+  let lo = 0
+  let hi = s.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (measure(s.slice(0, mid) + ell) <= maxWidth) lo = mid
+    else hi = mid - 1
+  }
+  return s.slice(0, lo) + ell
+}
+
 export function loadPlayers() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)

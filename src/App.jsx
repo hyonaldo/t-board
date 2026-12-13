@@ -52,6 +52,15 @@ function makeId() {
   return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 }
 
+// 4xx(요청 형식 오류)는 재시도해도 같은 결과이므로 영구 실패로 표시한다.
+// 409·404는 호출부에서 따로 처리하고, 429/408은 잠시 뒤 재시도한다.
+function httpError(status) {
+  const err = new Error(`HTTP ${status}`)
+  err.status = status
+  err.permanent = status >= 400 && status < 500 && status !== 408 && status !== 429
+  return err
+}
+
 function loadLocalState() {
   const today = todayKey()
   try {
@@ -194,6 +203,7 @@ export default function App() {
   const processQueue = useCallback(async () => {
     if (processingRef.current) return
     processingRef.current = true
+    let dropped = 0
     try {
       while (queueRef.current.length) {
         const mut = queueRef.current[0]
@@ -213,7 +223,7 @@ export default function App() {
             if (res.status === 404) {
               v2AvailableRef.current = false // 구 Worker: 레거시만 사용
             } else {
-              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              if (!res.ok) throw httpError(res.status)
               const data = await res.json()
               v2AvailableRef.current = true
               if (mut.date === matchRef.current.date) {
@@ -252,11 +262,11 @@ export default function App() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ roster: mut.roster, baseVersion: rosterVersionRef.current }),
               })
-              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              if (!res.ok) throw httpError(res.status)
               const data = await res.json()
               rosterVersionRef.current = data.version || rosterVersionRef.current
             } else {
-              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              if (!res.ok) throw httpError(res.status)
               const data = await res.json()
               rosterVersionRef.current = data.version || rosterVersionRef.current
             }
@@ -269,7 +279,7 @@ export default function App() {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ players: mut.players }),
             })
-            if (!res.ok) throw new Error(`HTTP ${res.status}`)
+            if (!res.ok) throw httpError(res.status)
             const data = await res.json()
             if (typeof data.updatedAt === 'number') {
               lastSyncedAtRef.current = Math.max(lastSyncedAtRef.current, data.updatedAt)
@@ -277,8 +287,17 @@ export default function App() {
           }
           mut.legacyDone = true
           queueRef.current.shift()
-        } catch {
+        } catch (err) {
           setSyncStatus('error')
+          // 서버가 요청 자체를 거부한 경우(400 등)는 다시 보내도 실패한다.
+          // 이 변경만 건너뛰고 뒤에 쌓인 변경은 계속 저장해 동기화가 멈추지 않게 한다.
+          if (err && err.permanent) {
+            console.warn('동기화에서 건너뛴 변경:', err.message)
+            queueRef.current.shift()
+            showToast('저장하지 못한 변경이 있어요', 2400)
+            dropped += 1
+            continue
+          }
           mut.retries = (mut.retries || 0) + 1
           if (mut.retries <= 8) {
             window.clearTimeout(retryTimerRef.current)
@@ -287,11 +306,11 @@ export default function App() {
           return
         }
       }
-      setSyncStatus('synced')
+      setSyncStatus(dropped ? 'error' : 'synced')
     } finally {
       processingRef.current = false
     }
-  }, [applyState])
+  }, [applyState, showToast])
 
   useEffect(() => {
     const onOnline = () => {
