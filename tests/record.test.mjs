@@ -21,6 +21,8 @@ import {
   quarterScore,
   recordedIds,
   reportText,
+  firstArrivalNames,
+  formatAvgOrder,
   seasonCsv,
   seasonStats,
 } from '../src/record.js'
@@ -400,6 +402,80 @@ check('교체 페어: 저장/동기화 데이터에 pairs 가 남고 좌표는 �
   // diff 패치에도 pairs 가 실린다(서버 병합용)
   const patch = diffPatch(m, raw)
   assert(patch && patch.quarters && patch.quarters[0].pairs, 'patch has pairs')
+})
+
+// --- 시즌 CSV 도착순서 통계 (2026-12-14 사용자 요청) ----------------------
+function arrivalMatches() {
+  const roster = [
+    { id: 'a', name: '가선수', guest: false, hidden: false },
+    { id: 'b', name: '나선수', guest: true, hidden: false },
+    { id: 'c', name: '다선수', guest: false, hidden: false },
+  ]
+  const m1 = emptyMatch('2026-03-01')
+  m1.attendance = { a: 1, b: 2 }
+  m1.quarters[0].positions = { a: { x: 50, y: 70 }, b: { x: 30, y: 70 } }
+  m1.quarters[0].stats = { a: { g: 1, a: 0 } }
+  const m2 = emptyMatch('2026-03-08')
+  m2.attendance = { a: 3, b: 1, c: 2 }
+  m2.quarters[0].positions = { a: { x: 50, y: 70 } }
+  return { roster, matches: [m1, m2] }
+}
+
+check('도착순서 집계: 평균 도착순서(1자리) · 1등 도착 횟수', () => {
+  const { roster, matches } = arrivalMatches()
+  const rows = seasonStats(matches, roster)
+  const a = rows.find((r) => r.id === 'a')
+  const b = rows.find((r) => r.id === 'b')
+  const c = rows.find((r) => r.id === 'c')
+  // a: 1, 3 → 평균 2.0 / 1등 1회
+  assert.equal(a.orderCount, 2)
+  assert.equal(a.avgOrder, 2)
+  assert.equal(a.firstArrivals, 1)
+  assert.equal(formatAvgOrder(a.avgOrder), '2.0')
+  // b: 2, 1 → 평균 1.5 / 1등 1회 (용병도 같은 규칙)
+  assert.equal(b.avgOrder, 1.5)
+  assert.equal(b.firstArrivals, 1)
+  assert.equal(b.guest, true)
+  // c: 2 한 경기만 → 2.0 / 1등 0회
+  assert.equal(c.avgOrder, 2)
+  assert.equal(c.firstArrivals, 0)
+})
+
+check('도착순서 집계: 출석 기록이 없으면 avgOrder=null · CSV는 -', () => {
+  const roster = [{ id: 'x', name: '불참만', guest: false, hidden: false }]
+  const m = emptyMatch('2026-03-01')
+  m.quarters[0].stats = { x: { g: 1, a: 0 } } // 출석 없이 골만(불참 득점자)
+  const row = seasonStats([m], roster).find((r) => r.id === 'x')
+  assert.equal(row.attended, 0)
+  assert.equal(row.avgOrder, null)
+  assert.equal(row.firstArrivals, 0)
+  assert.equal(formatAvgOrder(row.avgOrder), '-')
+  const csv = seasonCsv(2026, [m], roster)
+  assert(csv.includes('불참만,,0,0,1,0,-,0'), csv)
+})
+
+check('도착순서 CSV: 헤더·선수 행·경기별 1등 도착', () => {
+  const { roster, matches } = arrivalMatches()
+  const csv = seasonCsv(2026, matches, roster)
+  const rows = csv.split('\r\n')
+  assert.equal(rows[0], '\uFEFF2026 시즌 기록')
+  assert.equal(rows[1], '이름,용병,출석,출전(Q),골,어시,평균 도착순서,1등 도착')
+  assert(rows.includes('가선수,,2,2,1,0,2.0,1'), rows.slice(2, 6).join(' | '))
+  assert(rows.includes('나선수,용병,2,1,0,0,1.5,1'), rows.slice(2, 6).join(' | '))
+  // 경기별 표: 1등 도착 선수 이름
+  const header2 = rows.indexOf('날짜,상대팀,우리,상대,결과,출석,1등 도착')
+  assert(header2 > 0, '경기별 헤더')
+  assert.equal(rows[header2 + 1], '2026-03-01,,1,0,승,2,가선수')
+  assert.equal(rows[header2 + 2], '2026-03-08,,0,0,무,3,나선수')
+})
+
+check('도착순서: 1등 도착 선수 이름 · 골 순위 정렬은 그대로', () => {
+  const { roster, matches } = arrivalMatches()
+  assert.deepEqual(firstArrivalNames(matches[0], roster), ['가선수'])
+  assert.deepEqual(firstArrivalNames(matches[1], roster), ['나선수'])
+  const rows = seasonStats(matches, roster)
+  assert.deepEqual(rows.map((r) => r.id), ['a', 'b', 'c']) // 골 → 출전 → 이름 순
+  assert.deepEqual(firstArrivalNames(emptyMatch('2026-03-09'), roster), [])
 })
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)

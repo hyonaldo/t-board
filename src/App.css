@@ -1953,6 +1953,20 @@ body,
 .record-table.players .stat-ctrl { gap: 3px; }
 .record-table.players .stat-btn { width: 22px; height: 22px; }
 .record-table.players .chip { font-size: 9px; padding: 0 4px; margin-left: 3px; }
+/* 시즌 통계 표: 도착순서(평균 · 1등) 열까지 6열 — 모바일에서도 넘치지 않게 폭을 나눠 고정 */
+.record-table.season { table-layout: fixed; }
+.record-table.season thead th:first-child { width: 30%; }
+.record-table.season thead th:nth-child(2) { width: 12%; }
+.record-table.season thead th:nth-child(3) { width: 13%; }
+.record-table.season thead th:nth-child(4),
+.record-table.season thead th:nth-child(5) { width: 11%; }
+.record-table.season thead th:nth-child(6) { width: 23%; }
+.record-table.season th,
+.record-table.season td { padding-left: 2px; padding-right: 2px; }
+.record-table.season .chip { font-size: 9px; padding: 0 4px; margin-left: 3px; }
+.record-table.season .arr-cell { line-height: 1.15; }
+.record-table.season .arr-cell span { display: block; font-weight: 700; color: #c9d6e4; }
+.record-table.season .arr-cell small { display: block; font-size: 9.5px; color: var(--muted); }
 /* 불참인데 오늘 기록이 남은 선수 행 (점수에는 계속 잡히므로 표에서 지우지 않는다) */
 .chip-absent { background: rgba(249, 115, 22, 0.2); color: #fdba74; }
 .record-table.players tr.row-absent th { color: #fdba74; }
