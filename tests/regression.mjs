@@ -1545,6 +1545,50 @@ async function issue23Goalkeeper(browser) {
     (await slowPage.locator('[data-zone="attending"] [data-player-id="s2"]').count()) === 1)
   check('#30 페이지 에러 없음', slowErrors.length === 0, slowErrors.join(' | '))
   await slowCtx.close()
+
+  // KV 쓰기 한도 초과(429) 시 '저장 횟수 초과(1일 1천회) · 오전 9시에 리셋돼요' 표시, 500 등 일반 오류는 기존 '동기화 오류' 유지
+  const quotaCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const quotaPage = await quotaCtx.newPage()
+  const quotaErrors = []
+  quotaPage.on('pageerror', (e) => quotaErrors.push(String(e)))
+  const quotaSeed = [
+    { id: 'q1', name: '김한도', group: 'attending', pos: null },
+    { id: 'q2', name: '이리셋', group: 'attending', pos: null },
+  ]
+  const quotaV2 = seedToV2(quotaSeed)
+  let writeStatus = 429
+  await quotaPage.route(SYNC_PATTERN, async (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    const json = (body, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    if (req.method() === 'GET') {
+      if (url.pathname === '/v2/roster') return json({ roster: quotaV2.roster, version: 1, updatedAt: 1000 })
+      if (url.pathname.startsWith('/v2/match/')) return json({ match: quotaV2.match, version: 1, updatedAt: 1000 })
+      if (url.pathname === '/state') return json({ players: quotaSeed, updatedAt: 1000 })
+      return json({ ok: true })
+    }
+    return json({ error: writeStatus === 429 ? 'KV write limit exceeded' : 'Internal Server Error' }, writeStatus)
+  })
+  await quotaPage.goto(BASE_URL, { waitUntil: 'domcontentloaded' })
+  await quotaPage.locator('.sync-badge[data-sync="synced"]').waitFor({ timeout: 5000 })
+  // 429 저장 실패 유도: 참석 말 하나를 작전판으로 드래그
+  const quotaDrop = await pitchPoint(quotaPage, 50, 50)
+  await dragTo(quotaPage, zoneToken('attending', 'q1'), quotaDrop)
+  await quotaPage.locator('.sync-badge[data-sync="quota"]').waitFor({ timeout: 5000 })
+  const quotaText = await quotaPage.locator('.sync-badge').innerText()
+  check('KV 429 시 저장 횟수 초과(1일 1천회) 표시',
+    quotaText.includes('저장 횟수 초과(1일 1천회)') && !quotaText.includes('동기화 오류'), quotaText)
+  check('KV 429 시 오전 9시에 리셋돼요 안내 표시', quotaText.includes('오전 9시에 리셋돼요'), quotaText)
+
+  // 다른 동기화 오류(500)는 기존 '동기화 오류' 표시 유지
+  writeStatus = 500
+  await quotaPage.locator('.sync-badge').click()
+  await quotaPage.locator('.sync-badge[data-sync="error"]').waitFor({ timeout: 5000 })
+  const errText = await quotaPage.locator('.sync-badge').innerText()
+  check('500 오류 시 기존 동기화 오류 표시 유지', errText.includes('동기화 오류'), errText)
+  check('KV 429 테스트 페이지 에러 없음', quotaErrors.length === 0, quotaErrors.join(' | '))
+  await quotaCtx.close()
 }
 
 // ===========================================================================
