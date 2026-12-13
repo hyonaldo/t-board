@@ -425,6 +425,7 @@ body,
 /* ---------------- 작전판 ---------------- */
 .pitch-area {
   grid-area: pitch;
+  --strip-space: 128px; /* 상단 2줄 스트립 + 간격이 작전판에서 차지하는 높이 */
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1445,20 +1446,38 @@ body,
   .action-btn.add { padding: 7px 9px; font-weight: 700; }
 }
 
-/* ---------------- 경기 상단 1줄 / 기록 영역 ---------------- */
+/* ---------------- 경기 상단 2줄 / 기록 영역 ---------------- */
+/* 1줄: 날짜 · vs · 상대팀 / 2줄: 쿼터 칩 · 합계 (PC·모바일 공통) */
 .match-strip {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  width: min(100%, calc((100cqh - 96px) * 680 / 540));
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  width: min(100%, calc((100cqh - var(--strip-space, 128px)) * 680 / 540));
   min-height: 38px;
-  padding: 4px 8px;
+  padding: 5px 8px;
   border-radius: 12px;
   background: rgba(17, 24, 33, 0.78);
   border: 1px solid var(--line);
   font-size: 12px;
   white-space: nowrap;
 }
+.match-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+/* 1줄 오른쪽 빈 자리: 나중에 붙일 기능(경기장·메모 등)이 여기서부터 채워진다 */
+.match-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.match-row-quarters { gap: 8px; }
 .match-date,
 .match-opp {
   background: rgba(255, 255, 255, 0.06);
@@ -1484,9 +1503,10 @@ body,
 .match-date { width: 100%; flex: 0 1 auto; }
 .match-date-short { display: none; }
 .match-date { width: 132px; flex: 0 1 auto; }
-.match-opp { width: 104px; flex: 0 1 auto; }
+/* 상대팀 이름은 30자까지 여유 있게 보이도록 남는 폭을 다 쓰되, 너무 길게 늘어나지 않게 상한을 둔다 */
+.match-opp { flex: 1 1 auto; width: auto; max-width: min(100%, 26rem); }
 .match-vs { color: var(--muted); font-weight: 700; }
-.quarter-chips { display: flex; gap: 4px; margin-left: auto; }
+.quarter-chips { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; }
 .quarter-chip {
   border: 1px solid var(--line-strong);
   background: rgba(255, 255, 255, 0.05);
@@ -1503,10 +1523,10 @@ body,
   border-color: rgba(122, 167, 255, 0.85);
   color: #fff;
 }
-.match-total { color: var(--muted); }
+.match-total { color: var(--muted); margin-left: auto; flex: 0 0 auto; }
 .match-total strong { color: #fff; font-size: 14px; }
 .pitch-area .pitch-frame {
-  width: min(100%, calc((100cqh - 96px) * 680 / 540));
+  width: min(100%, calc((100cqh - var(--strip-space, 128px)) * 680 / 540));
 }
 
 /* 공격/미드/수비 연한 표시 (표시만, 드래그 간섭 없음) */
@@ -1569,6 +1589,32 @@ body,
   background: var(--play-accent);
   color: #062e26;
   border-color: rgba(6, 46, 38, 0.55);
+}
+
+/* 불참인데 오늘 기록이 남은 선수: 숫자·게이지 대신 조용한 '!' 경고 */
+.token-warn {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #f97316;
+  color: #1b1206;
+  border: 1.5px solid rgba(120, 53, 15, 0.6);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 3;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.token-absent .token-warn { background: #fb923c; }
+@media (max-width: 860px) {
+  .token-warn { width: 14px; height: 14px; font-size: 10px; top: -5px; right: -5px; }
 }
 
 /* 작전판 말의 4칸 에너지 게이지 (남은 출전 여유). 0.5칸은 반만 채운다. */
@@ -1672,6 +1718,11 @@ body,
 .record-table.players .stat-ctrl { gap: 3px; }
 .record-table.players .stat-btn { width: 22px; height: 22px; }
 .record-table.players .chip { font-size: 9px; padding: 0 4px; margin-left: 3px; }
+/* 불참인데 오늘 기록이 남은 선수 행 (점수에는 계속 잡히므로 표에서 지우지 않는다) */
+.chip-absent { background: rgba(249, 115, 22, 0.2); color: #fdba74; }
+.record-table.players tr.row-absent th { color: #fdba74; }
+.play-static { font-weight: 700; color: #c9d6e4; }
+.record-warn { color: #fdba74; }
 .att-order {
   display: inline-grid;
   place-items: center;
@@ -1789,6 +1840,9 @@ body,
     gap: 4px;
     font-size: 11px;
   }
+  .match-row { gap: 4px; }
+  .match-row-quarters { gap: 6px; }
+  .match-tools { gap: 4px; }
   /* 390px 이하: 날짜 입력이 눌려 '12/13/202'로 잘리고 달력 아이콘이 숫자를 덮던 문제(#21).
      좁은 화면에서는 '12.13'만 보여주고, 투명한 날짜 입력을 그 위에 겹쳐 탭하면 달력이 열린다. */
   .match-date-field { width: 84px; flex: 0 0 auto; }
@@ -1818,12 +1872,14 @@ body,
   }
   .field-counter { padding: 4px 8px; }
   .counter-suffix { display: none; }
-  .match-opp { width: 72px; padding: 4px 5px; }
+  /* 모바일: 상대팀 이름이 1줄의 남는 폭을 다 쓴다 (예전 72px 고정 → 이름이 잘리던 문제) */
+  .match-opp { padding: 4px 6px; max-width: none; }
   .quarter-chip { padding: 4px 6px; }
-  .match-total { display: none; }
+  .match-total { display: inline-flex; align-items: baseline; gap: 2px; font-size: 10.5px; }
+  .match-total strong { font-size: 12.5px; }
   .pitch-area { justify-content: flex-start; }
   .pitch-area .pitch-frame {
-    width: min(100%, calc((100cqh - 52px) * 680 / 540));
+    width: min(100%, calc((100cqh - 72px) * 680 / 540));
   }
   /* 기록 영역 세로 스크롤은 벤치 컨테이너가 맡는다. 말 위에서는 touch-action: none
      이라 드래그가 우선하고, 기록 영역·빈 곳에서 끌면 세로 스크롤된다. */
@@ -1839,5 +1895,5 @@ body,
   .btn-label.btn-label-import { display: none; }
   .btn-label-import-short { display: inline; }
   .match-date-field { width: 76px; }
-  .match-opp { width: 58px; }
+  .quarter-chip { padding: 4px 5px; }
 }

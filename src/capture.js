@@ -297,7 +297,9 @@ export function layoutMiniPitchTokens(positions, entries, w, h) {
 }
 
 function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
-  const nameOf = new Map(roster.map((r) => [r.id, r]))
+  // 작전판과 같은 기준: 지금 참석인 선수만 그린다.
+  // (참석→불참으로 옮긴 선수의 지난 쿼터 배치가 자료에 남아 있어도 그림에는 나오지 않게)
+  const nameOf = new Map(roster.filter((r) => match.attendance[r.id] != null).map((r) => [r.id, r]))
   ctx.save()
   roundRect(ctx, x, y, w, h, 14)
   ctx.clip()
@@ -355,7 +357,15 @@ export async function buildShareImageBlob(match, roster) {
   const cellW = (W - gap * 3) / 2
   const pitchH = Math.round(cellW * 0.79)
   const cellH = pitchH + 52
-  const scorers = attendanceOrder(match)
+  // 골/어시 명단: 출석 순서대로, 불참이지만 기록이 남은 선수도 포함한다.
+  // (그 선수의 골은 점수에 계속 들어가므로 명단에서 빠지면 합계와 맞지 않는다)
+  const scorerIds = [
+    ...attendanceOrder(match),
+    ...[...new Set(match.quarters.flatMap((qq) => Object.keys(qq.stats)))].filter(
+      (id) => id !== OWN_GOAL_ID && match.attendance[id] == null,
+    ),
+  ]
+  const scorers = scorerIds
     .map((id) => ({ name: roster.find((r) => r.id === id)?.name || id, ...playerTotals(match, id) }))
     .filter((r) => r.g || r.a)
   const own = playerTotals(match, OWN_GOAL_ID).g

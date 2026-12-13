@@ -364,6 +364,26 @@ export function badgeMap(match) {
   return map
 }
 
+// 오늘 경기에 기록이 남아 있는 선수 id 집합: 출전 > 0 또는 골/어시 > 0.
+// 참석→불참으로 옮겨도 다른 쿼터의 배치·통계는 남겨 두므로(applyPlayersToRecord),
+// 그런 선수는 불참 말에 조용한 '!' 경고를 달아 실수를 알아채게 한다.
+// (경고만 하고 기록을 지우지는 않는다 — 지우면 골/점수가 조용히 사라진다.)
+export function recordedIds(match) {
+  const ids = new Set()
+  for (const q of match.quarters) {
+    for (const id of Object.keys(q.positions)) ids.add(id)
+    for (const id of Object.keys(q.playOverride)) ids.add(id)
+    for (const id of Object.keys(q.stats)) ids.add(id)
+  }
+  ids.delete(OWN_GOAL_ID)
+  const out = new Set()
+  for (const id of ids) {
+    const { g, a } = playerTotals(match, id)
+    if (g > 0 || a > 0 || playTotal(match, id) > 0) out.add(id)
+  }
+  return out
+}
+
 // 깊은 병합 패치 만들기: prev→next에서 바뀐 부분만, 삭제는 null
 export function diffPatch(prev, next) {
   if (JSON.stringify(prev) === JSON.stringify(next)) return undefined

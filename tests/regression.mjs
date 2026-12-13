@@ -1719,6 +1719,227 @@ async function issueTests(browser) {
   await issue23Goalkeeper(browser)
   await featureOrderAndColor(browser)
   await featureEnergyGauge(browser)
+  await featureMatchStripTwoRows(browser)
+  await featureAbsentWarnBadge(browser)
+  await featureSemanticEdges(browser)
+}
+
+// 상단 경기 정보 2줄(PC 1440 · 모바일 390): 1줄 날짜·상대팀 / 2줄 쿼터·합계, 가로 넘침 0
+async function featureMatchStripTwoRows(browser) {
+  console.log('\n== 상단 경기 정보 2줄 ==')
+  // 30자(입력 상한) 상대팀 이름
+  const longName = Array.from({ length: 30 }, (_, i) => '가나다라마바사아자차'[i % 10]).join('')
+  for (const [label, viewport, name] of [
+    // PC: 30자 상대팀 이름이 잘리지 않고 다 보인다
+    ['PC 1440', { width: 1440, height: 900 }, longName],
+    // 모바일: 390px에서도 1줄 이름이 넉넉히 보인다(예전 72px 고정)
+    ['모바일 390', { width: 390, height: 844 }, '성남유나이티드FC'],
+  ]) {
+    const { context, page, state } = await makePage(browser, {
+      viewport,
+      seed: seedPlayers(16),
+      hasTouch: viewport.width < 500,
+    })
+    await page.getByLabel('상대팀 이름').fill(name)
+    await page.getByLabel('상대팀 이름').blur()
+    await sleep(300)
+
+    const m = await page.evaluate(() => {
+      const strip = document.querySelector('.match-strip')
+      const rows = [...strip.querySelectorAll('.match-row')]
+      const box = (el) => {
+        const r = el.getBoundingClientRect()
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }
+      }
+      const chips = [...document.querySelectorAll('.quarter-chip')].map(box)
+      const total = document.querySelector('.match-total')
+      const opp = document.querySelector('.match-opp')
+      const dateField = document.querySelector('.match-date-field')
+      return {
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        docW: document.documentElement.scrollWidth,
+        rowCount: rows.length,
+        rows: rows.map(box),
+        strip: box(strip),
+        stripScroll: strip.scrollWidth,
+        stripClient: strip.clientWidth,
+        chips,
+        chipsSameRow: new Set(chips.map((c) => Math.round(c.top))).size === 1,
+        lastChipRight: Math.max(...chips.map((c) => c.right)),
+        total: total ? { ...box(total), text: total.innerText.replace(/\s+/g, ' ').trim(), visible: getComputedStyle(total).display !== 'none' } : null,
+        opp: { ...box(opp), scrollW: opp.scrollWidth, value: opp.value },
+        dateField: dateField ? box(dateField) : null,
+        pitch: box(document.querySelector('.pitch')),
+        pitchArea: box(document.querySelector('.pitch-area')),
+        attending: box(document.querySelector('[data-zone="attending"]')),
+        row1HasDate: Boolean(rows[0]?.querySelector('.match-date-field, .match-opp')),
+        row2HasChips: Boolean(rows[1]?.querySelector('.quarter-chip')),
+      }
+    })
+
+    check(`${label}: 2줄 구성 (1줄 날짜·상대 · 2줄 쿼터·합계)`,
+      m.rowCount === 2 && m.row1HasDate && m.row2HasChips
+        && m.rows[0].bottom <= m.rows[1].top + 1
+        && m.rows[0].top >= m.strip.top - 1 && m.rows[1].bottom <= m.strip.bottom + 1,
+      JSON.stringify(m.rows))
+    check(`${label}: 쿼터 4개가 한 줄 · 합계는 같은 줄 오른쪽`,
+      m.chipsSameRow && m.chips.length === 4 && m.total?.visible
+        && Math.abs(m.total.top + m.total.height / 2 - (m.chips[0].top + m.chips[0].height / 2)) < 6
+        && m.total.left >= m.lastChipRight - 1,
+      JSON.stringify({ chips: m.chips.map((c) => Math.round(c.top)), total: m.total }))
+    check(`${label}: 상대팀 이름이 잘리지 않음 (${name.length}자)`,
+      m.opp.scrollW <= m.opp.width + 1 && m.opp.value === name,
+      JSON.stringify({ w: m.opp.width, scrollW: m.opp.scrollW }))
+    check(`${label}: 가로 넘침 없음`,
+      m.docW <= m.vw + 1 && m.stripScroll <= m.stripClient + 1,
+      JSON.stringify({ docW: m.docW, vw: m.vw, strip: [m.stripScroll, m.stripClient] }))
+    check(`${label}: 작전판과 스트립 폭 정렬 · 겹치지 않음`,
+      Math.abs(m.strip.width - m.pitch.width) < 2 && Math.abs(m.strip.right - m.pitch.right) < 2
+        && m.strip.bottom <= m.pitch.top + 1 && m.pitch.bottom <= m.pitchArea.bottom + 1,
+      JSON.stringify({ strip: m.strip.width, pitch: m.pitch.width, stripBottom: m.strip.bottom, pitchTop: m.pitch.top }))
+    if (viewport.width < 500) {
+      check(`${label}: 첫 화면에 스트립·작전판·참석 영역`,
+        m.strip.bottom <= m.vh && m.pitch.bottom <= m.vh && m.attending.top < m.vh,
+        JSON.stringify({ stripBottom: m.strip.bottom, pitchBottom: m.pitch.bottom, vh: m.vh }))
+      check(`${label}: 날짜 칸 폭 유지(60~96px)`,
+        m.dateField.width >= 60 && m.dateField.width <= 96, JSON.stringify(m.dateField))
+    }
+    check(`${label}: 페이지 에러 없음`, state.pageErrors.length === 0, state.pageErrors.join(' | '))
+    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    await page.screenshot({ path: `/workspace/downloads/tboard-2row-${viewport.width}.png` })
+    await context.close()
+  }
+}
+
+// 득점한 선수를 불참으로 옮기면: 초록 숫자·게이지 대신 조용한 '!' 경고
+// 다시 참석으로 돌리면 '!' 가 즉시 사라지고 도착 순서·게이지가 복원된다
+async function featureAbsentWarnBadge(browser) {
+  console.log('\n== 불참 말 경고 배지 ==')
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: seedPlayers(),
+  })
+  const readToken = (selector) =>
+    page.locator(selector).evaluate((el) => ({
+      badge: el.getAttribute('data-badge'),
+      energy: el.getAttribute('data-energy'),
+      warn: el.getAttribute('data-warn'),
+      warnText: el.querySelector('.token-warn')?.textContent?.trim() || '',
+      warnSize: (() => {
+        const w = el.querySelector('.token-warn')
+        if (!w) return 0
+        const r = w.getBoundingClientRect()
+        return Math.round(Math.min(r.width, r.height))
+      })(),
+      afterContent: getComputedStyle(el, '::after').content,
+      energyCells: el.querySelectorAll('.energy').length,
+      label: el.getAttribute('aria-label'),
+    }))
+
+  // 1) 득점 기록을 남긴 뒤 불참으로 옮긴다
+  const rowA1 = page.locator('.record-table.players tbody tr', { hasText: '가선수' })
+  await rowA1.getByRole('button', { name: '가선수 골 더하기' }).click()
+  await sleep(350)
+  const scoreBefore = await page.locator('.quarter-chip').first().innerText()
+  const toastBefore = await toastText(page)
+  await dragTo(page, zoneToken('attending', 'a1'), await zoneCenter(page, 'absent'))
+  await sleep(400)
+  const info = await readToken(zoneToken('absent', 'a1'))
+  const toastAfter = await toastText(page)
+  check('득점자 불참 이동: 초록 숫자 배지 없음', info.badge === null && info.afterContent === 'none',
+    JSON.stringify({ badge: info.badge, after: info.afterContent }))
+  check('득점자 불참 이동: 에너지 게이지 없음', info.energy === null && info.energyCells === 0,
+    JSON.stringify({ energy: info.energy, cells: info.energyCells }))
+  check('득점자 불참 이동: 조용한 ! 경고',
+    info.warn === 'record' && info.warnText === '!' && info.warnSize >= 12 && (info.label || '').includes('기록'),
+    JSON.stringify(info))
+  check('득점자 불참 이동: 경고 토스트는 띄우지 않음',
+    !/경고|기록이 남/.test(toastAfter) || toastAfter === toastBefore,
+    toastAfter)
+  check('득점자 불참 이동: 점수는 그대로 (기록을 조용히 지우지 않음)',
+    (await page.locator('.quarter-chip').first().innerText()) === scoreBefore, scoreBefore)
+  const absentRow = page.locator('.record-table.players tbody tr.row-absent', { hasText: '가선수' })
+  check('불참이어도 득점 기록 행은 표에 남음 (합계와 맞춤)',
+    (await absentRow.count()) === 1 && (await absentRow.locator('.chip-absent').count()) === 1,
+    String(await absentRow.count()))
+  check('불참 기록 안내 문구',
+    (await page.locator('.record-panel').innerText()).includes('불참인데 오늘 기록이 남은 선수'),
+    await page.locator('.record-panel').innerText())
+
+  // 2) 일반 불참 선수(기록 없음)는 아무 표시도 없다
+  const plain = await readToken(zoneToken('absent', 'abs2'))
+  check('기록 없는 불참 선수: 배지·게이지·! 모두 없음',
+    plain.badge === null && plain.energy === null && plain.warn === null && plain.energyCells === 0,
+    JSON.stringify(plain))
+
+  // 3) 다시 참석으로 → ! 즉시 사라지고 도착 순서 배지 복원
+  await dragTo(page, zoneToken('absent', 'a1'), await zoneCenter(page, 'attending'))
+  await sleep(400)
+  const back = await readToken(zoneToken('attending', 'a1'))
+  check('참석 복귀: ! 경고 즉시 사라짐',
+    back.warn === null && (await page.locator('.token-warn').count()) === 0, JSON.stringify(back))
+  check('참석 복귀: 도착 순서 숫자 복원', /^\d+$/.test(back.badge || ''), JSON.stringify(back))
+  check('참석 복귀: 불참 기록 안내 사라짐',
+    (await page.locator('.record-warn').count()) === 0)
+
+  // 4) 작전판에 배치하면 에너지 게이지 복원 (1Q 출전 → 3칸)
+  await dragTo(page, zoneToken('attending', 'a1'), await pitchPoint(page, 40, 60))
+  await sleep(400)
+  const onPitch = await readToken(pitchToken('a1'))
+  check('다시 배치: 게이지 복원 · ! 없음',
+    onPitch.energy === '3' && onPitch.energyCells === 1 && onPitch.warn === null, JSON.stringify(onPitch))
+  check('불참 경고: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
+}
+
+// 비슷한 시맨틱 실수 점검: 12명 배치 · GK(0Q) 득점 · 한쪽만 0.5 교체
+async function featureSemanticEdges(browser) {
+  console.log('\n== 시맨틱 경계 상황 ==')
+  const twelve = Array.from({ length: 12 }, (_, i) => ({
+    id: `t${i}`,
+    name: `선수${i + 1}`,
+    group: 'attending',
+    pos: { x: 12 + (i % 4) * 25, y: 60 + Math.floor(i / 4) * 12 },
+  }))
+  // 대기 선수 1명 (참석 명단이 비지 않게)
+  twelve.push({ id: 'spare', name: '대기선수', group: 'attending', pos: null })
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: twelve,
+  })
+  const counter = await page.evaluate(() => {
+    const el = document.querySelector('.field-counter')
+    return { text: el.innerText.replace(/\s+/g, ' ').trim(), over: el.classList.contains('count-over') }
+  })
+  check('12명 배치: 카운터가 12/11 초과 표시', counter.text.includes('12') && counter.over, JSON.stringify(counter))
+  check('12명 배치: 작전판 말 12개 렌더', (await page.locator('.pitch .token').count()) === 12)
+  check('12명 배치: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+
+  // GK 자리(0Q 출전) 선수가 골을 넣은 경우 → 점수·기록 일관
+  const gkEntry = state.store.matches.get(todayKey())
+  const gkMatch = gkEntry.match
+  gkMatch.quarters[0].positions.t0 = { x: 50, y: 96 } // 골문 앞 = GK 자리(출전 0)
+  gkMatch.quarters[0].stats = { t0: { g: 1, a: 0 } }
+  gkEntry.version += 1
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.pitch .token')
+  await sleep(900)
+  const gk = await page.evaluate(() => {
+    const row = [...document.querySelectorAll('.record-table.players tbody tr')]
+      .find((tr) => tr.textContent.includes('선수1'))
+    const goals = row?.querySelectorAll('td')[1]?.querySelector('strong')?.textContent?.trim()
+    return {
+      play: row?.querySelector('.play-btn')?.innerText?.trim() || row?.querySelector('.play-static')?.innerText?.trim(),
+      goals,
+      gkChip: Boolean(row?.querySelector('.chip-gk')),
+      chip: document.querySelector('.quarter-chip').innerText.replace(/\s+/g, ' ').trim(),
+    }
+  })
+  check('GK(0Q) 득점: 출전 0 · 골 1 · 점수에 반영',
+    gk.play === '0Q' && gk.goals === '1' && gk.gkChip && gk.chip.includes('1:0'), JSON.stringify(gk))
+  check('GK 득점: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  await context.close()
 }
 
 // ONLY=import 처럼 한 묶음만 돌려 디버깅할 수 있다 (배포 전에는 비워두고 전부 실행)

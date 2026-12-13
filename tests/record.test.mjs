@@ -15,6 +15,7 @@ import {
   playValue,
   playersFromMatch,
   quarterScore,
+  recordedIds,
   reportText,
   seasonCsv,
   seasonStats,
@@ -177,6 +178,55 @@ check('#17 원격 변경 요약: 상대 점수·골·배치', () => {
   next.quarters[0].stats = { a: { g: 2, a: 0 } }
   assert.equal(describeRemoteChange(prev, next), '4Q 상대 점수 0→6 · 1Q 골 +2 · 1Q 배치 2명')
   assert.equal(describeRemoteChange(prev, prev), '')
+})
+
+// --- 불참 이동 후 남은 기록('!' 경고) ------------------------------------
+check('recordedIds: 출전·골·어시가 있는 선수만 기록 있음으로 본다', () => {
+  const m = emptyMatch('2026-12-13')
+  m.attendance = { played: 1, scored: 2, assisted: 3, bench: 4, half: 5 }
+  m.quarters[0].positions = { played: { x: 50, y: 60 }, scored: { x: 30, y: 70 }, assisted: { x: 70, y: 70 } }
+  m.quarters[0].stats = { scored: { g: 1, a: 0 }, assisted: { g: 0, a: 1 }, [OWN_GOAL_ID]: { g: 2 } }
+  m.quarters[1].playOverride = { half: 0.5 }
+  const ids = recordedIds(m)
+  assert(ids.has('played') && ids.has('scored') && ids.has('assisted') && ids.has('half'))
+  assert(!ids.has('bench'), '벤치에만 있는 선수는 기록 없음')
+  assert(!ids.has(OWN_GOAL_ID), '자책/미기록은 선수가 아니다')
+})
+
+check('불참으로 옮기면 출석·현재 쿼터 배치는 지우고 다른 쿼터 기록은 남긴다', () => {
+  const match = emptyMatch('2026-12-13')
+  const roster = [{ id: 'a', name: '득점자', guest: false, hidden: false }]
+  match.attendance = { a: 1 }
+  match.quarters[0].positions = { a: { x: 50, y: 60 } }
+  match.quarters[0].stats = { a: { g: 1, a: 0 } }
+  const players = [{ id: 'a', name: '득점자', group: 'absent', pos: null }]
+  // 4Q(인덱스 3)에서 불참으로 옮긴 상황
+  const { match: next } = applyPlayersToRecord(roster, match, players, 3)
+  assert.equal(next.attendance.a, undefined)
+  // 1Q 배치와 골은 남아 있다 (지우면 점수가 조용히 사라진다) → 말에는 '!' 경고
+  assert.deepEqual(next.quarters[0].positions.a, { x: 50, y: 60 })
+  assert.equal(next.quarters[0].stats.a.g, 1)
+  assert(recordedIds(next).has('a'))
+  // 그래서 배지 계산에는 남지만, 불참 말에서는 Token이 숫자를 숨긴다(브라우저 테스트로 확인)
+  assert.equal(badgeMap(next).a, '1')
+})
+
+// --- 명단에서 지운(숨김) 득점자: 시즌 통계·이름 유지 -------------------
+check('숨긴 득점자도 시즌 통계에 이름과 득점이 남는다', () => {
+  const m = emptyMatch('2026-12-13')
+  m.attendance = { gone: 1, stay: 2 }
+  m.quarters[0].positions = { gone: { x: 50, y: 60 }, stay: { x: 30, y: 70 } }
+  m.quarters[0].stats = { gone: { g: 2, a: 0 } }
+  const roster = [
+    { id: 'gone', name: '떠난선수', guest: false, hidden: true },
+    { id: 'stay', name: '남은선수', guest: false, hidden: false },
+  ]
+  const stats = seasonStats([m], roster)
+  const row = stats.find((r) => r.id === 'gone')
+  assert(row, '숨김 선수의 통계 행이 있어야 한다')
+  assert.equal(row.name, '떠난선수')
+  assert.equal(row.g, 2)
+  assert.equal(row.play, 1)
 })
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)
