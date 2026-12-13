@@ -15,13 +15,20 @@ export default function MatchStrip({ match, quarter, onQuarter, onDate, onOppone
 
   return (
     <div className="match-strip" aria-label="경기 정보">
-      <input
-        type="date"
-        className="match-date"
-        value={match.date}
-        aria-label="경기 날짜"
-        onChange={(e) => e.target.value && onDate(e.target.value)}
-      />
+      <div className="match-date-field">
+        {/* 좁은 화면에서는 연도가 잘리고 달력 아이콘이 겹치므로 월.일만 보여주고,
+            실제 날짜 입력은 그 위에 투명하게 두어 탭하면 달력이 열리게 한다(#21). */}
+        <span className="match-date-short" aria-hidden="true">
+          {match.date.slice(5).replace('-', '.')}
+        </span>
+        <input
+          type="date"
+          className="match-date"
+          value={match.date}
+          aria-label="경기 날짜"
+          onChange={(e) => e.target.value && onDate(e.target.value)}
+        />
+      </div>
       <span className="match-vs" aria-hidden="true">vs</span>
       <input
         type="text"

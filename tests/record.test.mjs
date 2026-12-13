@@ -5,10 +5,14 @@ import {
   OWN_GOAL_ID,
   applyPlayersToRecord,
   badgeMap,
+  describeRemoteChange,
   diffPatch,
   emptyMatch,
+  goalkeeperId,
+  isGoalkeeper,
   migrateLegacy,
   playTotal,
+  playValue,
   playersFromMatch,
   quarterScore,
   reportText,
@@ -117,6 +121,62 @@ check('이미지 글자 말줄임: 폭을 넘으면 …로 자른다', () => {
   assert(long.endsWith('…'), long)
   assert(measure(long) <= 120, `${measure(long)}`)
   assert.equal(fitTextToWidth('', 100, measure), '')
+})
+
+// --- #23: 중앙 수비수를 골키퍼로 오인하지 않는다 --------------------------
+check('#23 중앙 수비수(y=93.5, x=40/60)는 골키퍼가 아니다', () => {
+  const m = emptyMatch('2026-12-13')
+  m.attendance = { cb1: 1, cb2: 2, gk: 3 }
+  m.quarters[0].positions = {
+    cb1: { x: 40, y: 93.5 },
+    cb2: { x: 60, y: 93.5 },
+    gk: { x: 50, y: 96 },
+  }
+  assert.equal(goalkeeperId(m, 0), 'gk')
+  assert.equal(playValue(m, 0, 'cb1'), 1)
+  assert.equal(playValue(m, 0, 'cb2'), 1)
+  assert.equal(playValue(m, 0, 'gk'), 0)
+  // 출전 배지도 수비수에게는 붙는다(예전에는 사라졌다)
+  assert.deepEqual(badgeMap(m), { cb1: '1', cb2: '1' })
+})
+
+check('#23 골키퍼 자동 0은 한 쿼터에 한 명에게만', () => {
+  const m = emptyMatch('2026-12-13')
+  m.attendance = { near: 1, far: 2 }
+  m.quarters[0].positions = { far: { x: 46, y: 95 }, near: { x: 50, y: 96.5 } }
+  assert.equal(goalkeeperId(m, 0), 'near')
+  assert.equal(isGoalkeeper(m, 0, 'far'), false)
+  assert.equal(playValue(m, 0, 'far'), 1)
+  assert.equal(playValue(m, 0, 'near'), 0)
+})
+
+check('#23 골키퍼 자리 판정: 골문 밖·골문 앞쪽은 골키퍼가 아니다', () => {
+  const m = emptyMatch('2026-12-13')
+  m.attendance = { wide: 1, high: 2, gk: 3 }
+  m.quarters[0].positions = {
+    wide: { x: 30, y: 96 },
+    high: { x: 50, y: 94 },
+    gk: { x: 50, y: 95 },
+  }
+  assert.equal(goalkeeperId(m, 0), 'gk')
+  assert.equal(playValue(m, 0, 'wide'), 1)
+  assert.equal(playValue(m, 0, 'high'), 1)
+  assert.equal(playValue(m, 0, 'gk'), 0)
+})
+
+// --- #17: 다른 기기 변경 요약 ------------------------------------------
+check('#17 원격 변경 요약: 상대 점수·골·배치', () => {
+  const prev = emptyMatch('2026-12-13')
+  prev.attendance = { a: 1, b: 2 }
+  prev.quarters[0].positions = { a: { x: 50, y: 60 } }
+  prev.quarters[3].opponentScore = 0
+  const next = emptyMatch('2026-12-13')
+  next.attendance = { a: 1, b: 2 }
+  next.quarters[0].positions = { a: { x: 60, y: 60 }, b: { x: 40, y: 80 } }
+  next.quarters[3].opponentScore = 6
+  next.quarters[0].stats = { a: { g: 2, a: 0 } }
+  assert.equal(describeRemoteChange(prev, next), '4Q 상대 점수 0→6 · 1Q 골 +2 · 1Q 배치 2명')
+  assert.equal(describeRemoteChange(prev, prev), '')
 })
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)

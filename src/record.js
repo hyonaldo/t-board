@@ -202,6 +202,24 @@ export function orderMap(match) {
   return map
 }
 
+// 참석자 순서(도착 순서) 이동: 명단에서 끈 선수를 대상 선수 앞/뒤로 옮기고
+// 출석 순서를 1..N 으로 다시 매긴다. 서버에 이 순서가 저장되어 새로고침·다른 기기에서도 유지된다.
+export function reorderAttendance(match, draggedId, targetId, placeAfter = false) {
+  const order = attendanceOrder(match)
+  if (!order.includes(draggedId) || !order.includes(targetId) || draggedId === targetId) return null
+  const next = order.filter((id) => id !== draggedId)
+  let index = next.indexOf(targetId)
+  if (index < 0) return null
+  if (placeAfter) index += 1
+  next.splice(index, 0, draggedId)
+  const renumbered = normalizeMatch(match, match.date)
+  renumbered.attendance = {}
+  next.forEach((id, i) => {
+    renumbered.attendance[id] = i + 1
+  })
+  return renumbered
+}
+
 // 쿼터 우리 점수 = 골 합계 (자책/미기록 포함)
 export function quarterScore(match, quarter) {
   const q = match.quarters[quarter]
@@ -219,6 +237,50 @@ export function matchScore(match) {
   )
 }
 
+// 다른 기기(원격)에서 바뀐 내용을 사람이 읽을 수 있게 한 줄로 요약한다(#17).
+// 가장 눈에 띄는 상대 점수 변화를 먼저, 그다음 골/어시, 상대팀 이름, 배치 순서로 모은다.
+export function describeRemoteChange(prev, next) {
+  if (!prev || !next) return ''
+  const parts = []
+  const a = normalizeMatch(prev, prev.date || next.date)
+  const b = normalizeMatch(next, next.date || prev.date)
+  for (let q = 0; q < QUARTER_COUNT; q += 1) {
+    const qa = a.quarters[q]
+    const qb = b.quarters[q]
+    if (qa.opponentScore !== qb.opponentScore) {
+      parts.push(`${q + 1}Q 상대 점수 ${qa.opponentScore}→${qb.opponentScore}`)
+    }
+  }
+  for (let q = 0; q < QUARTER_COUNT; q += 1) {
+    const qa = a.quarters[q]
+    const qb = b.quarters[q]
+    let g = 0
+    let as = 0
+    for (const id of new Set([...Object.keys(qa.stats), ...Object.keys(qb.stats)])) {
+      g += (qb.stats[id]?.g || 0) - (qa.stats[id]?.g || 0)
+      as += (qb.stats[id]?.a || 0) - (qa.stats[id]?.a || 0)
+    }
+    if (g) parts.push(`${q + 1}Q 골 ${g > 0 ? '+' : ''}${g}`)
+    if (as) parts.push(`${q + 1}Q 어시 ${as > 0 ? '+' : ''}${as}`)
+  }
+  if (a.opponent !== b.opponent) {
+    parts.push(`상대팀 ${a.opponent || '없음'}→${b.opponent || '없음'}`)
+  }
+  for (let q = 0; q < QUARTER_COUNT; q += 1) {
+    const qa = a.quarters[q].positions
+    const qb = b.quarters[q].positions
+    let moved = 0
+    for (const id of new Set([...Object.keys(qa), ...Object.keys(qb)])) {
+      const pa = qa[id]
+      const pb = qb[id]
+      if (!pa || !pb) moved += 1
+      else if (Math.abs(pa.x - pb.x) > 0.5 || Math.abs(pa.y - pb.y) > 0.5) moved += 1
+    }
+    if (moved) parts.push(`${q + 1}Q 배치 ${moved}명`)
+  }
+  return parts.slice(0, 3).join(' · ')
+}
+
 export function playerTotals(match, id) {
   let g = 0
   let a = 0
@@ -229,20 +291,57 @@ export function playerTotals(match, id) {
   return { g, a }
 }
 
-// GK 박스: 골 에어리어 안쪽 (화면 아래쪽, 풀코트 y 92 이상 + 중앙 폭)
+// 골키퍼 자리: 골대 바로 앞 중앙의 좁은 구역.
+// 예전에는 골 에어리어 전체(y>=92, x 32~68)를 GK 자리로 봐서, 그 앞에 선 중앙 수비수
+// (예: y=93.5, x=40/60)까지 골키퍼로 오인해 출전이 0으로 집계됐다(#23).
+// 이제 세로는 골문 앞(y>=94.5), 가로는 골문 폭 안쪽(x 42~58)만 골키퍼 자리로 본다.
+export const GK_ZONE = { minY: 94.5, minX: 42, maxX: 58 }
+
 export function isGoalkeeperPos(pos) {
-  return Boolean(pos && pos.y >= 92 && pos.x >= 32 && pos.x <= 68)
+  return Boolean(
+    pos &&
+      Number.isFinite(pos.x) &&
+      Number.isFinite(pos.y) &&
+      pos.y >= GK_ZONE.minY &&
+      pos.x >= GK_ZONE.minX &&
+      pos.x <= GK_ZONE.maxX,
+  )
+}
+
+// 자동 출전 0은 한 쿼터에 한 명(골키퍼)에게만 적용한다.
+// 골키퍼 자리 안에서 골대 중앙(50, 100)에 가장 가까운 한 명을 고르고,
+// 거리가 같으면 출석 순서 → id 순으로 정해 항상 같은 결과가 나오게 한다.
+export function goalkeeperId(match, quarter) {
+  const q = match?.quarters?.[quarter]
+  if (!q) return null
+  let best = null
+  let bestScore = Infinity
+  for (const [id, pos] of Object.entries(q.positions || {})) {
+    if (!isGoalkeeperPos(pos)) continue
+    const dist = Math.hypot(pos.x - 50, (pos.y - 100) * 0.6)
+    const tie = (Number(match.attendance?.[id]) || 999) * 0.001
+    const score = dist + tie
+    if (score < bestScore) {
+      bestScore = score
+      best = id
+    }
+  }
+  return best
+}
+
+export function isGoalkeeper(match, quarter, id) {
+  return goalkeeperId(match, quarter) === id
 }
 
 // 쿼터 출전 값: 수동 지정(playOverride)이 있으면 그 값,
-// 없으면 배치=1, GK 박스=0, 미배치=0.
+// 없으면 배치=1, 골키퍼 자리(한 명)=0, 미배치=0.
 // 교체 0.5는 쿼터 중간 교체로 나간 선수와 들어온 선수 둘 다 기록 표에서 지정한다.
 export function playValue(match, quarter, id) {
   const q = match.quarters[quarter]
   if (q.playOverride[id] != null) return q.playOverride[id]
   const pos = q.positions[id]
   if (!pos) return 0
-  return isGoalkeeperPos(pos) ? 0 : 1
+  return isGoalkeeper(match, quarter, id) ? 0 : 1
 }
 
 export function playTotal(match, id) {

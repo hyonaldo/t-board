@@ -116,7 +116,8 @@ export default function Pitch({
             player={p}
             className="token-on-pitch"
             source="pitch"
-            badge={badgeMap[p.id]}
+            // 말 위 숫자 대신 4칸 에너지 (남은 에너지 = 4 - 출전 Q횟수)
+            energy={Math.max(0, Math.min(4, 4 - Number(badgeMap[p.id] || 0)))}
             landed={landedId === p.id}
             ghost={dragPlayerId === p.id && dragMoved}
             style={{ left: `${p.pos.x}%`, top: `${posYToScreenY(p.pos.y)}%` }}

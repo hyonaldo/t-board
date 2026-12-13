@@ -17,20 +17,23 @@ function Group({
   dragPlayer,
   landedId,
   badgeMap = {},
+  ordered = false,
+  badgeKind = 'play',
+  badgeOf = null,
+  energyOf = null,
 }) {
   const hover = hoverZone === zoneKey
   const accepts = canAccept ? canAccept() : true
-  const sorted = sortBenchPlayers(players)
-  // 명단 안에서 순서 변경·자리 이동은 없다. 용병이 맨 앞(용병끼리 이름순), 그 뒤
-  // 일반 선수 이름순으로 항상 고정되고, 말을 넣으면 그 정렬 자리로 자동 정렬된다.
-  // 드래그 중 자리 표시를 끼워 넣으면 나머지 말이 밀려 영역이 불안해지므로,
-  // 하이라이트와 '놓으면 참석/불참' 칩으로만 알린다.
+  // 참석 영역은 '도착 순서'(ordered) 그대로, 불참 영역은 기존 정렬(용병→이름순) 유지.
+  const sorted = ordered ? players : sortBenchPlayers(players)
   const cells = sorted.map((p) => (
     <Token
       key={p.id}
       player={p}
       source="bench"
-      badge={badgeMap[p.id]}
+      badge={badgeOf ? badgeOf(p.id) : badgeMap[p.id]}
+      badgeKind={badgeKind}
+      energy={energyOf ? energyOf(p.id) : null}
       landed={landedId === p.id}
       ghost={dragging?.id === p.id && dragging.moved}
       onPointerDown={onPointerDown}
@@ -67,13 +70,34 @@ function Group({
   )
 }
 
-export default function Bench({ zones, players, totals, dragging, hoverZone, onPointerDown, landedId, badgeMap, children }) {
+export default function Bench({
+  zones,
+  players,
+  totals,
+  dragging,
+  hoverZone,
+  onPointerDown,
+  landedId,
+  badgeMap,
+  attendOrder,
+  children,
+}) {
   const bench = (group) => players.filter((p) => !p.pos && p.group === group)
   const onField = (group) => players.filter((p) => p.pos && p.group === group).length
 
   const dragPlayer = dragging ? players.find((p) => p.id === dragging.id) : null
   const dragGroup = dragPlayer?.group ?? null
   const canDrop = () => dragGroup !== null
+
+  // 참석 명단은 출석(도착) 순서대로 놓고, 말 위 숫자는 앞에서부터 1·2·3… (그 자리에서 다시 매긴다)
+  const attending = bench(GROUP.ATTENDING)
+  const orderedAttending = [...attending].sort(
+    (a, b) => (attendOrder?.[a.id] ?? 9999) - (attendOrder?.[b.id] ?? 9999),
+  )
+  const orderBadge = new Map(orderedAttending.map((p, i) => [p.id, String(i + 1)]))
+  const orderOf = (id) => orderBadge.get(id)
+  // 참석 말: 상단 도착 순서(흰 숫자) + 하단 4칸 에너지(남은 출전 여유 = 4 - 출전Q)
+  const energyOf = (id) => Math.max(0, Math.min(4, 4 - Number(badgeMap[id] || 0)))
 
   return (
     <aside className="bench" aria-label="선수 명단">
@@ -82,7 +106,7 @@ export default function Bench({ zones, players, totals, dragging, hoverZone, onP
         title="참석"
         dotClass="dot-attending"
         emptyText="참석 명단이 비었습니다"
-        players={bench(GROUP.ATTENDING)}
+        players={orderedAttending}
         total={totals.attending}
         onField={onField(GROUP.ATTENDING)}
         zoneRef={zones.attending}
@@ -93,6 +117,10 @@ export default function Bench({ zones, players, totals, dragging, hoverZone, onP
         dragPlayer={dragPlayer}
         landedId={landedId}
         badgeMap={badgeMap}
+        ordered
+        badgeKind="order"
+        badgeOf={orderOf}
+        energyOf={energyOf}
       />
       <Group
         zoneKey="absent"
@@ -110,6 +138,7 @@ export default function Bench({ zones, players, totals, dragging, hoverZone, onP
         dragPlayer={dragPlayer}
         landedId={landedId}
         badgeMap={badgeMap}
+        badgeKind="play"
       />
       {children}
     </aside>
