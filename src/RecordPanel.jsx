@@ -7,6 +7,7 @@ import {
   playValue,
   playerTotals,
   quarterScore,
+  recordedIds,
 } from './record'
 
 // −/+ 를 누를 때 버튼이 포커스를 받아 브라우저가 스크롤 컨테이너를 끌어내리는 것을 막는다(#18).
@@ -38,7 +39,11 @@ export default function RecordPanel({
 }) {
   const nameOf = new Map(roster.map((r) => [r.id, r]))
   // 참석자별 기록은 이름 가나다순, 용병 그룹은 맨 아래 (출석 순서는 통계·결과 글에만 남긴다)
-  const ids = attendanceOrder(match).sort((a, b) => {
+  // 불참으로 옮겼는데 오늘 기록이 남은 선수도 표에 남깁니다(불참 표시).
+  // 점수는 그 선수의 골을 계속 세므로, 표에서 사라지면 합계와 맞지 않게 됩니다.
+  const absentRecorded = recordedIds(match)
+  for (const id of [...absentRecorded]) if (match.attendance[id] != null) absentRecorded.delete(id)
+  const ids = [...new Set([...attendanceOrder(match), ...absentRecorded])].sort((a, b) => {
     const guestDiff = (nameOf.get(a)?.guest ? 1 : 0) - (nameOf.get(b)?.guest ? 1 : 0)
     if (guestDiff) return guestDiff
     return (nameOf.get(a)?.name || a).localeCompare(nameOf.get(b)?.name || b, 'ko')
@@ -133,12 +138,18 @@ export default function RecordPanel({
               const play = playTotal(match, id)
               const curPlay = playValue(match, quarter, id)
               const name = nameOf.get(id)?.name || id
+              const absent = match.attendance[id] == null
               const gk = isGoalkeeper(match, quarter, id)
               return (
-                <tr key={id}>
+                <tr key={id} className={absent ? 'row-absent' : undefined}>
                   <th>
                     {name}
                     {nameOf.get(id)?.guest && <span className="chip chip-guest">용병</span>}
+                    {absent && (
+                      <span className="chip chip-absent" title="불참인데 오늘 기록이 남아 있어요">
+                        불참
+                      </span>
+                    )}
                     {gk && (
                       <span className="chip chip-gk" title="골키퍼 자리 · 이번 쿼터 출전 0">
                         GK
@@ -146,15 +157,21 @@ export default function RecordPanel({
                     )}
                   </th>
                   <td>
-                    <button
-                      type="button"
-                      className="play-btn"
-                      aria-label={`${name} ${quarter + 1}쿼터 출전 ${curPlay}${gk ? ' (골키퍼 자리)' : ''}, 눌러서 교체 0.5 등으로 변경`}
-                      title={`${quarter + 1}Q 출전 ${curPlay}${gk ? ' · GK 자리' : ''} · 눌러서 변경`}
-                      onClick={keepScroll(() => onPlayCycle(id))}
-                    >
-                      {play}Q
-                    </button>
+                    {absent ? (
+                      <span className="play-static" title="불참 · 남은 출전 기록">
+                        {play}Q
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="play-btn"
+                        aria-label={`${name} ${quarter + 1}쿼터 출전 ${curPlay}${gk ? ' (골키퍼 자리)' : ''}, 눌러서 교체 0.5 등으로 변경`}
+                        title={`${quarter + 1}Q 출전 ${curPlay}${gk ? ' · GK 자리' : ''} · 눌러서 변경`}
+                        onClick={keepScroll(() => onPlayCycle(id))}
+                      >
+                        {play}Q
+                      </button>
+                    )}
                   </td>
                   <td>
                     <span className="stat-ctrl">
@@ -187,6 +204,11 @@ export default function RecordPanel({
             </tr>
           </tbody>
         </table>
+      )}
+      {absentRecorded.size > 0 && (
+        <p className="record-note record-warn">
+          불참인데 오늘 기록이 남은 선수 {absentRecorded.size}명 · 말의 ! 표시를 확인하세요.
+        </p>
       )}
       {ownCur > 0 && <p className="record-note">{quarter + 1}Q 자책/미기록 {ownCur}골 포함</p>}
     </section>

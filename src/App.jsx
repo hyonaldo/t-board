@@ -27,6 +27,7 @@ import {
   normalizeRoster,
   attendanceOrder,
   badgeMap as buildBadgeMap,
+  recordedIds as buildRecordedIds,
   playersFromMatch,
   reorderAttendance,
   todayKey,
@@ -1266,6 +1267,8 @@ export default function App() {
   const countClass =
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
   const badgeMap = useMemo(() => buildBadgeMap(match), [match])
+  // 불참 말의 '!' 경고: 오늘 기록(출전·골·어시)이 남은 선수
+  const recordedIds = useMemo(() => buildRecordedIds(match), [match])
   // 참석 명단 정렬·순번에 쓰는 출석(도착) 순서
   const attendOrder = useMemo(() => {
     const map = {}
@@ -1457,6 +1460,7 @@ export default function App() {
         landedId={landedId}
         badgeMap={badgeMap}
         attendOrder={attendOrder}
+        recordedIds={recordedIds}
       >
         <RecordPanel
           match={match}

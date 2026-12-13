@@ -21,6 +21,7 @@ function Group({
   badgeKind = 'play',
   badgeOf = null,
   energyOf = null,
+  warnOf = null,
 }) {
   const hover = hoverZone === zoneKey
   const accepts = canAccept ? canAccept() : true
@@ -34,6 +35,7 @@ function Group({
       badge={badgeOf ? badgeOf(p.id) : badgeMap[p.id]}
       badgeKind={badgeKind}
       energy={energyOf ? energyOf(p.id) : null}
+      warn={warnOf ? Boolean(warnOf(p.id)) : false}
       landed={landedId === p.id}
       ghost={dragging?.id === p.id && dragging.moved}
       onPointerDown={onPointerDown}
@@ -80,10 +82,13 @@ export default function Bench({
   landedId,
   badgeMap,
   attendOrder,
+  recordedIds,
   children,
 }) {
   const bench = (group) => players.filter((p) => !p.pos && p.group === group)
   const onField = (group) => players.filter((p) => p.pos && p.group === group).length
+  // 불참인데 오늘 기록이 남은 선수 → 조용한 '!' 경고 (토스트 없음)
+  const warnOf = (id) => Boolean(recordedIds && recordedIds.has(id))
 
   const dragPlayer = dragging ? players.find((p) => p.id === dragging.id) : null
   const dragGroup = dragPlayer?.group ?? null
@@ -137,8 +142,8 @@ export default function Bench({
         canAccept={canDrop}
         dragPlayer={dragPlayer}
         landedId={landedId}
-        badgeMap={badgeMap}
         badgeKind="play"
+        warnOf={warnOf}
       />
       {children}
     </aside>
