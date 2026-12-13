@@ -21,6 +21,7 @@ import {
   diffPatch,
   emptyMatch,
   formPair,
+  goalkeeperId,
   isGoalkeeper,
   isGoalkeeperPos,
   isValidDateKey,
@@ -29,6 +30,7 @@ import {
   normalizeRoster,
   attendanceOrder,
   badgeMap as buildBadgeMap,
+  playValue,
   recordedIds as buildRecordedIds,
   playersFromMatch,
   reorderAttendance,
@@ -1478,6 +1480,10 @@ export default function App() {
   const countClass =
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
   const badgeMap = useMemo(() => buildBadgeMap(match), [match])
+  const gkId = useMemo(() => {
+    const id = goalkeeperId(match, quarter)
+    return id && playValue(match, quarter, id) === 0 ? id : null
+  }, [match, quarter])
   // 불참 말의 '!' 경고: 오늘 기록(출전·골·어시)이 남은 선수
   const recordedIds = useMemo(() => buildRecordedIds(match), [match])
   recordedIdsRef.current = recordedIds
@@ -1695,6 +1701,7 @@ export default function App() {
           pairTargetId={pairTargetId}
           onPointerDown={startDrag}
           badgeMap={badgeMap}
+          gkId={gkId}
         />
       </main>
 

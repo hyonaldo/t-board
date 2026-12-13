@@ -390,11 +390,10 @@ export function playerTotals(match, id) {
   return { g, a }
 }
 
-// 골키퍼 자리: 골대 바로 앞 중앙의 좁은 구역.
-// 예전에는 골 에어리어 전체(y>=92, x 32~68)를 GK 자리로 봐서, 그 앞에 선 중앙 수비수
-// (예: y=93.5, x=40/60)까지 골키퍼로 오인해 출전이 0으로 집계됐다(#23).
-// 이제 세로는 골문 앞(y>=94.5), 가로는 골문 폭 안쪽(x 42~58)만 골키퍼 자리로 본다.
-export const GK_ZONE = { minY: 94.5, minX: 42, maxX: 58 }
+// 골키퍼 자리: 작전판에 그려진 골 에어리어(골 박스) 표시 영역과 일치시킨다(#31).
+// Pitch.jsx SVG(680x540) 골 에어리어: x 253.25~426.75(37.24~62.76%), y 458.9~511(화면 85.0~94.6% → pos.y 92.5~97.3).
+// 가장자리에 놓은 말도 GK(출전 0)로 인식되도록 경계값을 그대로 맞춘다.
+export const GK_ZONE = { minY: 92.5, minX: 37.2, maxX: 62.8 }
 
 export function isGoalkeeperPos(pos) {
   return Boolean(

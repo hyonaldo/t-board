@@ -81,6 +81,7 @@ export default function Pitch({
   onPointerDown,
   onBackgroundPointerDown,
   badgeMap = {},
+  gkId = null,
   children,
 }) {
   const onPitch = players.filter((p) => p.pos)
@@ -127,6 +128,7 @@ export default function Pitch({
             className="token-on-pitch"
             source="pitch"
             energy={energyOf(p.id)}
+            gk={p.id === gkId}
             landed={landedId === p.id}
             ghost={dragMoved && dragPlayerId === p.id}
             mergeTarget={pairTargetId === p.id}

@@ -171,6 +171,34 @@ check('#23 골키퍼 자리 판정: 골문 밖·골문 앞쪽은 골키퍼가 �
   assert.equal(playValue(m, 0, 'gk'), 0)
 })
 
+check('#31 골 박스 가장자리(x 37.2~62.8, y>=92.5)에 놓은 말도 GK(출전 0)로 인식', () => {
+  for (const pos of [
+    { x: 37.2, y: 92.5 },
+    { x: 62.8, y: 92.5 },
+    { x: 38, y: 96 },
+    { x: 62, y: 96 },
+    { x: 50, y: 92.5 },
+  ]) {
+    const m = emptyMatch('2026-12-14')
+    m.attendance = { gk: 1 }
+    m.quarters[0].positions = { gk: pos }
+    assert.equal(goalkeeperId(m, 0), 'gk')
+    assert.equal(playValue(m, 0, 'gk'), 0)
+  }
+  // 골 박스 바깥은 GK가 아니다
+  for (const pos of [
+    { x: 37.0, y: 95 },
+    { x: 63.0, y: 95 },
+    { x: 50, y: 92.4 },
+  ]) {
+    const m = emptyMatch('2026-12-14')
+    m.attendance = { df: 1 }
+    m.quarters[0].positions = { df: pos }
+    assert.equal(goalkeeperId(m, 0), null)
+    assert.equal(playValue(m, 0, 'df'), 1)
+  }
+})
+
 // --- #17: 다른 기기 변경 요약 ------------------------------------------
 check('#17 원격 변경 요약: 상대 점수·골·배치', () => {
   const prev = emptyMatch('2026-12-13')
