@@ -837,6 +837,56 @@ await test('교체 페어: PATCH 로 추가/해제되고 배열은 통째로 교
   assertEqual(drop.json.match.quarters[0].pairs, [])
 })
 
+await test('교체 페어: 구버전 클라이언트가 pairs 없이 quarters 를 보내도 페어가 유지된다', async () => {
+  const env = makeEnv()
+  const base = {
+    date: '2026-12-17',
+    opponent: '',
+    attendance: { a: 1, b: 2, c: 3 },
+    quarters: [
+      {
+        positions: { a: { x: 50, y: 70 }, b: { x: 50, y: 70 }, c: { x: 20, y: 80 } },
+        opponentScore: 0,
+        stats: {},
+        playOverride: {},
+        pairs: [['a', 'b']],
+      },
+      emptyQuarter(),
+      emptyQuarter(),
+      emptyQuarter(),
+    ],
+  }
+  await call(env, 'PUT', '/v2/match/2026-12-17', { match: base, baseVersion: 0 })
+  // 구버전 앱: pairs 키 없이 좌표만 바꿔 보낸다
+  const oldClient = {
+    quarters: [
+      { positions: { a: { x: 40, y: 66 }, b: { x: 50, y: 70 }, c: { x: 20, y: 80 } }, opponentScore: 0, stats: {}, playOverride: {} },
+      emptyQuarter(),
+      emptyQuarter(),
+      emptyQuarter(),
+    ],
+  }
+  const res = await call(env, 'PATCH', '/v2/match/2026-12-17', { mutationId: 'old-1', patch: oldClient })
+  assertStatus(res, 200)
+  assertEqual(res.json.match.quarters[0].pairs, [['a', 'b']], 'old client keeps pairs')
+  // 페어는 한 자리: 좌표가 기준선수 자리로 맞춰진다
+  assertEqual(res.json.match.quarters[0].positions.b, { x: 40, y: 66 })
+  // 새 클라이언트는 pairs: [] 로 페어를 지운다
+  const cleared = await call(env, 'PATCH', '/v2/match/2026-12-17', {
+    mutationId: 'new-1',
+    patch: {
+      quarters: [
+        { positions: { a: { x: 40, y: 66 }, b: { x: 50, y: 70 }, c: { x: 20, y: 80 } }, opponentScore: 0, stats: {}, playOverride: {}, pairs: [] },
+        emptyQuarter(),
+        emptyQuarter(),
+        emptyQuarter(),
+      ],
+    },
+  })
+  assertStatus(cleared, 200)
+  assertEqual(cleared.json.match.quarters[0].pairs, [])
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) {
   console.log(`실패: ${failures.join(', ')}`)

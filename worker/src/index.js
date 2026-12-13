@@ -569,6 +569,18 @@ async function handleMatch(request, env, date) {
       const merged = clone(match)
       if (patch !== undefined && patch !== null) {
         const { mutationIds: _ignored, ...rest } = patch
+        // 구버전 클라이언트는 pairs 를 모른 채 quarters 배열을 통째로 보낸다.
+        // 그대로 덮으면 다른 기기가 만든 교체 페어가 조용히 사라지므로,
+        // pairs 키가 아예 없는 쿼터는 지금 저장된 페어를 보존한다.
+        // (새 클라이언트는 페어를 지울 때도 pairs: [] 를 보낸다)
+        if (Array.isArray(rest.quarters)) {
+          rest.quarters = rest.quarters.map((q, index) => {
+            if (!isPlainObject(q) || Object.prototype.hasOwnProperty.call(q, 'pairs')) return q
+            const current = merged.quarters?.[index]
+            const pairs = Array.isArray(current?.pairs) ? current.pairs : []
+            return pairs.length ? { ...q, pairs } : q
+          })
+        }
         deepMerge(merged, rest)
       }
       const normalized = normalizeMatch(merged, date)
