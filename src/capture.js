@@ -63,8 +63,8 @@ export function drawZoneLabels(ctx, x, y, w, h) {
   ctx.setLineDash([7, 7])
   for (const f of [1 / 3, 2 / 3]) {
     ctx.beginPath()
-    ctx.moveTo(x, y + h * f)
-    ctx.lineTo(x + w, y + h * f)
+    ctx.moveTo(x + w * 0.0265, y + h * f)
+    ctx.lineTo(x + w * 0.9735, y + h * f)
     ctx.stroke()
   }
   ctx.setLineDash([])
@@ -73,7 +73,7 @@ export function drawZoneLabels(ctx, x, y, w, h) {
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   ;['공격', '미드', '수비'].forEach((label, i) => {
-    ctx.fillText(label, x + 10, y + h * (i / 3 + 1 / 6))
+    ctx.fillText(label, x + w * 0.0265 + 8, y + h * (i / 3 + 1 / 6))
   })
   ctx.restore()
 }

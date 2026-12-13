@@ -1504,7 +1504,8 @@ body,
 }
 .zone-labels span {
   position: absolute;
-  left: 10px;
+  /* 외곽선(x=18/680) 안쪽에 둬서 글자가 선에 걸치지 않게 */
+  left: calc(2.65% + 8px);
   transform: translateY(-50%);
   font-size: clamp(10px, 1.6vmin, 13px);
   font-weight: 700;
@@ -1518,8 +1519,8 @@ body,
 .zone-labels::after {
   content: "";
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 2.65%;
+  right: 2.65%;
   border-top: 1.5px dashed rgba(255, 255, 255, 0.26);
 }
 .zone-labels::before { top: 33.33%; }
