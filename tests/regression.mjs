@@ -1465,8 +1465,31 @@ async function issue23Goalkeeper(browser) {
     await rowOf('골키퍼').locator('.play-btn').innerText())
   check('#23 골키퍼 행에 GK 이유 표시', (await rowOf('골키퍼').innerText()).includes('GK'))
   check('#23 골키퍼 말은 에너지 4칸(출전 0)', (await page.locator('.pitch [data-player-id="gk"]').getAttribute('data-energy')) === '4')
+  check('#31 골키퍼 말에 GK 전용 표시(data-gk + token-gk)',
+    (await page.locator('.pitch [data-player-id="gk"]').getAttribute('data-gk')) === 'true' &&
+    (await page.locator('.pitch [data-player-id="gk"]').evaluate((el) => el.classList.contains('token-gk'))))
+  check('#31 일반/수비 말에는 GK 표시 없음',
+    (await page.locator('.pitch [data-player-id="cb1"]').getAttribute('data-gk')) === null)
   check('#23 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()
+
+  // #31: 골 박스 가장자리(좌측 상단 코너 근처)에 놓은 말도 GK(출전 0) + GK 색으로 표시된다
+  const edgeGk = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed: [
+      { id: 'gk', name: '가장자리키퍼', group: 'attending', pos: { x: 38, y: 93 } },
+      { id: 'df', name: '수비수', group: 'attending', pos: { x: 35, y: 95 } },
+      { id: 'a1', name: '벤치선수', group: 'attending', pos: null },
+    ],
+  })
+  const edgeRow = (name) => edgeGk.page.locator('.record-table.players tbody tr', { hasText: name })
+  check('#31 골 박스 가장자리 말은 출전 0Q', (await edgeRow('가장자리키퍼').locator('.play-btn').innerText()).trim() === '0Q')
+  check('#31 골 박스 가장자리 말에 GK 색 적용',
+    (await edgeGk.page.locator('.pitch [data-player-id="gk"]').getAttribute('data-gk')) === 'true')
+  check('#31 골 박스 바깥 말은 출전 1Q · GK 색 미적용',
+    (await edgeRow('수비수').locator('.play-btn').innerText()).trim() === '1Q' &&
+    (await edgeGk.page.locator('.pitch [data-player-id="df"]').getAttribute('data-gk')) === null)
+  await edgeGk.context.close()
 
   // 골키퍼 자리에 놓으면 이유를 알려준다 (골키퍼가 없는 팀)
   const noGk = await makePage(browser, {

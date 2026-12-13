@@ -39,6 +39,7 @@ export default function Token({
   badge = null,
   badgeKind = 'play',
   energy = null,
+  gk = false,
   warn = false,
   mergeTarget = false,
   style,
@@ -58,6 +59,8 @@ export default function Token({
   const energyValue = isAbsent ? null : energy
   // 경고는 불참 말에만 (참석으로 돌리면 즉시 사라진다)
   const warnOn = isAbsent && Boolean(warn)
+  // 출전 0으로 잡힌 GK 말 표시 (불참 말에는 적용하지 않는다)
+  const gkOn = !isAbsent && Boolean(gk)
 
   const badgeLabel =
     badgeValue == null
@@ -72,11 +75,12 @@ export default function Token({
 
   return (
     <div
-      className={`token ${groupClass} ${ghost ? 'ghost-origin' : ''} ${floating ? 'token-dragging' : ''} ${landed ? 'just-landed' : ''} ${mergeTarget ? 'merge-target' : ''} ${className}`}
+      className={`token ${groupClass} ${gkOn ? 'token-gk' : ''} ${ghost ? 'ghost-origin' : ''} ${floating ? 'token-dragging' : ''} ${landed ? 'just-landed' : ''} ${mergeTarget ? 'merge-target' : ''} ${className}`}
       style={style}
       data-player-id={player.id}
       data-group={player.group}
       data-guest={isGuestPlayer(player) ? 'true' : 'false'}
+      data-gk={gkOn ? 'true' : undefined}
       data-badge={badgeValue || undefined}
       data-badge-kind={badgeValue == null ? undefined : badgeKind}
       data-energy={energyValue == null ? undefined : energyValue}
