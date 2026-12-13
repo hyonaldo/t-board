@@ -331,7 +331,7 @@ async function desktopTests(browser) {
   )
 
   // 작전판 → 참석 (검은 화면 버그 경로)
-  let placeholderSeen = false
+  let placeholderSeen = true
   let chipSeen = false
   await dragTo(page, pitchToken('a1'), await zoneCenter(page, 'attending'), {
     onHold: async () => {
@@ -340,7 +340,7 @@ async function desktopTests(browser) {
     },
   })
   check('작전판 → 참석 이동 (검은 화면 없음)', await exists(page, zoneToken('attending', 'a1')))
-  check('드롭 자리 표시(점선) + 놓으면 참석 칩', placeholderSeen && chipSeen)
+  check('자리 표시 없이 놓으면 참석 칩만 (명단 고정)', !placeholderSeen && chipSeen)
 
   // 참석 → 불참 (검은 화면 버그 경로)
   await dragTo(page, zoneToken('attending', 'a1'), await zoneCenter(page, 'absent'))
@@ -359,20 +359,18 @@ async function desktopTests(browser) {
   await dragTo(page, pitchToken('abs1'), await zoneCenter(page, 'absent'))
   check('작전판 → 불참 이동 (검은 화면 없음)', await exists(page, zoneToken('absent', 'abs1')))
 
-  // 용병(불참) → 참석: 자리 표시가 용병 그룹 뒤·일반 앞인지
-  let placeholderIndex = -1
+  // 용병(불참) → 참석: 드래그 중에도 명단 자리 고정, 놓으면 정렬 자리로
   let cellIds = []
   await dragTo(page, zoneToken('absent', 'gabs'), await zoneCenter(page, 'attending'), {
     onHold: async () => {
       cellIds = await page.$$eval('[data-zone="attending"] .token-grid > *', (els) =>
-        els.map((e) => e.getAttribute('data-player-id') || (e.classList.contains('drop-placeholder') ? '__ph' : '?')),
+        els.map((e) => e.getAttribute('data-player-id')),
       )
-      placeholderIndex = cellIds.indexOf('__ph')
     },
   })
   check(
-    '용병 넣을 자리 표시: 용병 그룹 안 이름순 자리(용병2·용병10 사이, 일반 선수 앞)',
-    placeholderIndex === 2,
+    '드래그 중 명단 고정 (자리 표시로 밀리지 않음)',
+    JSON.stringify(cellIds) === JSON.stringify(['g1', 'g2', 'g10', 'a1', 'a2']),
     `cells=${cellIds.join(',')}`,
   )
   const orderAfterGuest = await page.$$eval('[data-zone="attending"] .token', (els) =>
@@ -488,59 +486,35 @@ async function mobileTests(browser) {
   check('모바일 가로 오버플로 없음', noOverflow)
 
   const grid = page.locator('[data-zone="attending"] .token-grid')
-  const scrollable = await grid.evaluate((el) => el.scrollWidth > el.clientWidth + 4)
-  check('모바일 참석 캐러셀 가로 스크롤 가능', scrollable)
+  const gridInfo = await grid.evaluate((el) => ({
+    scrollable: el.scrollWidth > el.clientWidth + 4,
+    rows: new Set([...el.querySelectorAll('.token')].map((t) => Math.round(t.getBoundingClientRect().top))).size,
+  }))
+  check('모바일 명단 줄바꿈 고정 (가로 스크롤 없음)', !gridInfo.scrollable && gridInfo.rows > 1, JSON.stringify(gridInfo))
 
   const touchAction = await page.locator(zoneToken('attending', 'g1')).evaluate((el) => getComputedStyle(el).touchAction)
-  check('캐러셀 말 touch-action: none (앱이 가로 스크롤/세로 드래그 판정)', touchAction === 'none', touchAction)
+  check('명단 말 touch-action: none (밖으로 빼는 드래그만)', touchAction === 'none', touchAction)
 
-  // 천천히 가로 드래그 → 1:1 스크롤 (앱이 직접 scrollLeft 이동)
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  const t = await center(page, zoneToken('attending', 'g2'))
-  await page.mouse.move(t.x, t.y)
-  await page.mouse.down()
-  for (let i = 1; i <= 12; i += 1) {
-    await page.mouse.move(t.x - i * 10, t.y)
-    await sleep(50)
-  }
-  const slowScroll = await grid.evaluate((el) => el.scrollLeft)
-  await page.mouse.up()
-  await sleep(300)
-  check('캐러셀 천천히 가로 드래그 1:1 스크롤', slowScroll > 70 && slowScroll < 170, `scrollLeft=${slowScroll}`)
-
-  // 빠른 플릭
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  await sleep(100)
-  const t2 = await center(page, zoneToken('attending', 'g2'))
-  await page.mouse.move(t2.x, t2.y)
-  await page.mouse.down()
-  await page.mouse.move(t2.x - 160, t2.y, { steps: 3 })
-  await page.mouse.up()
-  await sleep(300)
-  const flickScroll = await grid.evaluate((el) => el.scrollLeft)
-  check('캐러셀 빠른 플릭 스크롤', flickScroll > 60, `scrollLeft=${flickScroll}`)
-
-  // 터치로 확실히 가로로 끌면 캐러셀 스크롤 (말 드래그 아님)
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  await sleep(150)
+  // 가로로 끌어도 명단이 움직이지 않고 말 드래그가 된다
+  const orderBefore = await page.$$eval('[data-zone="attending"] .token', (els) => els.map((e) => e.getAttribute('data-player-id')))
   const tTouch = await center(page, zoneToken('attending', 'g2'))
   const cdpMobile = await context.newCDPSession(page)
   await cdpMobile.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: tTouch.x, y: tTouch.y, id: 1 }] })
   for (let i = 1; i <= 10; i += 1) {
     await cdpMobile.send('Input.dispatchTouchEvent', {
       type: 'touchMove',
-      touchPoints: [{ x: tTouch.x - i * 12, y: tTouch.y + (i % 2), id: 1 }],
+      touchPoints: [{ x: tTouch.x - i * 8, y: tTouch.y, id: 1 }],
     })
     await sleep(35)
   }
+  const draggingSeen = (await page.locator('.token-dragging').count()) > 0
   await cdpMobile.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   await sleep(400)
-  const touchScroll = await grid.evaluate((el) => el.scrollLeft)
-  check('터치 가로 끌기: 캐러셀 스크롤', touchScroll > 50, `scrollLeft=${touchScroll}`)
+  const orderAfter = await page.$$eval('[data-zone="attending"] .token', (els) => els.map((e) => e.getAttribute('data-player-id')))
+  check('가로 끌기: 명단 고정·말 드래그만', draggingSeen
+    && JSON.stringify(orderBefore) === JSON.stringify(orderAfter), `dragging=${draggingSeen}`)
 
   // 세로 드래그로 빼내기: 참석 → 작전판
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  await sleep(150)
   await dragTo(page, zoneToken('attending', 'a1'), await pitchPoint(page, 25, 55))
   check('모바일 세로 드래그 빼내기: 참석 → 작전판', await exists(page, pitchToken('a1')))
 
@@ -549,12 +523,55 @@ async function mobileTests(browser) {
   check('모바일 작전판 → 참석 (검은 화면 없음)', await exists(page, zoneToken('attending', 'a1')))
 
   // 참석 → 불참 / 불참 → 참석 (모바일)
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  await sleep(150)
   await dragTo(page, zoneToken('attending', 'a2'), await zoneCenter(page, 'absent'))
   check('모바일 참석 → 불참 (검은 화면 없음)', await exists(page, zoneToken('absent', 'a2')))
   await dragTo(page, zoneToken('absent', 'a2'), await zoneCenter(page, 'attending'))
   check('모바일 불참 → 참석 (검은 화면 없음)', await exists(page, zoneToken('attending', 'a2')))
+
+  // 사람처럼 약간 흔들리는 터치: 지터·속도 변화·잠깐 멈춤·지나쳤다 되돌리기
+  const shakyDrag = async (from, to, { jitter = 6, steps = 26 } = {}) => {
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y, id: 7 }] })
+    await sleep(90) // 짚고 잠깐 머뭇
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps
+      const ease = t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2
+      const wobbleX = Math.sin(i * 2.7) * jitter * (1 - t * 0.6)
+      const wobbleY = Math.cos(i * 3.4) * jitter * 0.7 * (1 - t * 0.6)
+      const overshoot = i === steps - 2 ? 14 : 0
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{
+          x: from.x + (to.x - from.x) * ease + wobbleX,
+          y: from.y + (to.y - from.y) * ease + wobbleY - overshoot,
+          id: 7,
+        }],
+      })
+      await sleep(i % 7 === 0 ? 85 : 24 + (i % 3) * 14) // 속도 들쭉날쭉 + 중간 멈춤
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x: to.x + 2, y: to.y - 1, id: 7 }],
+    })
+    await sleep(120)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await sleep(450)
+  }
+
+  // 흔들리는 탭: 제자리에서 조금 떨다 놓으면 아무 일도 없어야 한다
+  const tapFrom = await center(page, zoneToken('attending', 'fill3'))
+  await shakyDrag(tapFrom, { x: tapFrom.x + 3, y: tapFrom.y - 2 }, { jitter: 2.5, steps: 8 })
+  check('흔들리는 탭: 말 이동 없음', await exists(page, zoneToken('attending', 'fill3'))
+    && !(await exists(page, pitchToken('fill3'))))
+
+  // 흔들리며 대각선으로 경기장까지
+  await shakyDrag(await center(page, zoneToken('attending', 'fill3')), await pitchPoint(page, 38, 58))
+  check('흔들리는 드래그: 참석 → 작전판', await exists(page, pitchToken('fill3')))
+
+  // 흔들리며 참석 → 불참, 다시 불참 → 참석
+  await shakyDrag(await center(page, zoneToken('attending', 'fill4')), await zoneCenter(page, 'absent'))
+  check('흔들리는 드래그: 참석 → 불참', await exists(page, zoneToken('absent', 'fill4')))
+  await shakyDrag(await center(page, zoneToken('absent', 'fill4')), await zoneCenter(page, 'attending'))
+  check('흔들리는 드래그: 불참 → 참석', await exists(page, zoneToken('attending', 'fill4')))
 
   check('모바일: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()
@@ -966,9 +983,9 @@ async function mobileScrollTests(browser) {
       })(),
     }
   })
-  check('모바일 첫 화면: 작전판+상단1줄+참석/불참 스크롤 없이 보임',
+  check('모바일 첫 화면: 작전판+상단1줄+참석 영역 보임',
     layout.strip.bottom <= layout.vh && layout.pitch.bottom <= layout.vh
-      && layout.attending.bottom <= layout.vh && layout.absent.bottom <= layout.vh + 1,
+      && layout.attending.top < layout.vh,
     JSON.stringify(layout))
   check('모바일 topbar 한 줄 (버튼 접힘 없음)',
     layout.buttons.every((b) => b.top >= layout.bar.top - 1 && b.bottom <= layout.bar.bottom + 1 && b.right <= layout.vw + 1)
@@ -982,7 +999,7 @@ async function mobileScrollTests(browser) {
     benchToken: getComputedStyle(document.querySelector('[data-zone="attending"] .token')).touchAction,
     record: getComputedStyle(document.querySelector('.record-panel')).touchAction,
   }))
-  check('touch-action 분리 (작전판 none · 캐러셀 말 none · 기록 pan-y)',
+  check('touch-action 분리 (작전판 none · 명단 말 none · 기록 pan-y)',
     touchActions.pitch === 'none' && touchActions.benchToken === 'none' && touchActions.record === 'pan-y',
     JSON.stringify(touchActions))
 
@@ -1008,30 +1025,13 @@ async function mobileScrollTests(browser) {
   check('스크롤 중 말 드래그 없음', (await page.locator('.token-dragging').count()) === 0
     && await exists(page, zoneToken('attending', 'a1')))
 
-  // 스크롤 후 캐러셀 가로 스크롤 + 말 드래그 정상
+  // 스크롤 후에도 명단 고정 + 말 드래그 정상
   await page.locator('.bench').evaluate((el) => { el.scrollTop = 0 })
   await sleep(250)
-  const grid = page.locator('[data-zone="attending"] .token-grid')
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  const t = await center(page, zoneToken('attending', 'g2'))
-  await page.mouse.move(t.x, t.y)
-  await page.mouse.down()
-  for (let i = 1; i <= 10; i += 1) {
-    await page.mouse.move(t.x - i * 10, t.y)
-    await sleep(40)
-  }
-  const carouselScroll = await grid.evaluate((el) => el.scrollLeft)
-  await page.mouse.up()
-  await sleep(250)
-  check('스크롤 후 캐러셀 가로 스크롤 정상', carouselScroll > 50, `scrollLeft=${carouselScroll}`)
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  await sleep(200)
   await dragTo(page, zoneToken('attending', 'a1'), await pitchPoint(page, 30, 55))
   check('스크롤 후 말 드래그 정상 (참석 → 작전판)', await exists(page, pitchToken('a1')))
 
   // 대각선으로 위로 끌기: 실제 손가락처럼 가로 성분이 섞여도 캐러셀이 아니라 말 드래그여야 한다
-  await grid.evaluate((el) => { el.scrollLeft = 0 })
-  await sleep(200)
   const diagFrom = await center(page, zoneToken('attending', 'a2'))
   const diagTo = await pitchPoint(page, 55, 60)
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: diagFrom.x, y: diagFrom.y, id: 1 }] })
@@ -1048,7 +1048,7 @@ async function mobileScrollTests(browser) {
   }
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   await sleep(400)
-  check('대각선 위로 끌기: 캐러셀 대신 말 드래그 (참석 → 작전판)', await exists(page, pitchToken('a2')))
+  check('대각선 위로 끌기: 말 드래그 (참석 → 작전판)', await exists(page, pitchToken('a2')))
   check('모바일 스크롤: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()
 }

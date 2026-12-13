@@ -1149,17 +1149,14 @@ body,
     font-size: 10px;
   }
 
+  /* 명단은 가로 캐러셀이 아니라 줄바꿈 고정 배치: 정렬된 자리가 움직이지 않고,
+     말 위 손짓은 밖으로 빼내는 드래그만 된다 (영역 안 이동·스크롤 없음) */
   .token-grid {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    padding: 1px 1px 4px;
-    scrollbar-width: none;
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 6px;
+    padding: 1px;
     min-height: 0;
-  }
-
-  .token-grid::-webkit-scrollbar {
-    display: none;
   }
 
   .token {
@@ -1402,27 +1399,12 @@ body,
 }
 
 @media (max-width: 860px) {
-  /* 명단 말 위 손짓은 앱이 판정한다: 확실히 가로면 캐러셀 스크롤(직접 1:1 이동),
-     세로 성분이 있으면 말 드래그. 네이티브 팬에 맡기면 대각선으로 위로 끌 때
-     브라우저가 가로 스크롤을 먼저 가져가 말 드래그가 끊겼다. */
   .bench .token {
     touch-action: none;
   }
-  .token-grid {
-    scroll-snap-type: x proximity;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-    scroll-padding-inline: 8px;
-    padding-inline: 2px;
-    mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
-    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  .token-grid .token {
+    --token-size: 42px;
   }
-  .token-grid .token,
-  .token-grid .drop-placeholder {
-    scroll-snap-align: start;
-    --token-size: 44px;
-  }
-  .group { min-height: 86px; }
   .actions { width: auto; order: 0; margin-left: auto; overflow: visible; }
   .action-btn { flex: 0 0 auto; padding: 7px 10px; }
   .topbar { flex-wrap: nowrap; }
