@@ -197,15 +197,18 @@ function bestDistance(token, player) {
 
 // 이름 목록 → 기존 말 매칭 결과
 //   exact : 이름이 그대로(성만 다르게) 맞음 → 그 사람의 참석/불참을 바꾼다
-//   same  : 한 글자만 다른 오인식 후보이고 상태가 이미 같음 → 아무 것도 바꾸지 않고
-//           같은 사람으로 보고 새 회원을 만들지 않는다 (추측으로 남의 상태를 바꾸지는 않음)
 //   null  : 명단에 없는 이름 → 새 회원 말로 추가
-// 확실하지 않은 유사 이름으로 기존 선수의 참석/불참을 뒤집지 않는 것이 원칙이다.
+//
+// 2026-12-14: '한 글자 차이면 같은 사람' 규칙을 없앴다.
+// 밴드 투표의 이름은 밴드 회원 목록에서 고르는 값이라 사람이 직접 타이핑한 오타가 아니고,
+// 한 글자 차이는 '명단에 없는 다른 회원'일 가능성이 더 크다(예: 이원준 vs 원철).
+// 그 규칙 때문에 이원준 투표가 원철로 빨려 들어가 불참 12명 중 한 명이 조용히 사라졌다.
+// (= 추측으로 남의 상태를 바꾸거나, 투표에 있는 사람을 명단에서 빠뜨리지 않는다)
 export function matchNames(tokens, players) {
   const used = new Set()
   const result = tokens.map((token) => ({ token, player: null, kind: null }))
 
-  // 1단계: 정확 일치 (부분 일치가 남의 말을 가져가지 않도록 먼저 처리)
+  // 정확 일치만 인정한다 (성 붙은 이름 → 성 뗀 이름 포함)
   for (const item of result) {
     const forms = variants(item.token.name)
     const exact = players.find((p) => {
@@ -216,21 +219,6 @@ export function matchNames(tokens, players) {
       item.player = exact
       item.kind = 'exact'
       used.add(exact.id)
-    }
-  }
-
-  // 2단계: 한 글자 차이 유사 후보 — 상태가 같은 경우에만 '같은 사람'으로 인정
-  for (const item of result) {
-    if (item.player) continue
-    const candidates = players
-      .filter((p) => !used.has(p.id))
-      .map((p) => ({ player: p, d: bestDistance(item.token.name, p) }))
-      .filter((c) => c.d > 0 && c.d <= 1)
-      .sort((a, b) => a.d - b.d)
-    if (candidates.length === 1 && candidates[0].player.group === item.token.group) {
-      item.player = candidates[0].player
-      item.kind = 'same'
-      used.add(candidates[0].player.id)
     }
   }
 

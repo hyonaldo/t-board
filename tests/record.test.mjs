@@ -5,12 +5,16 @@ import {
   OWN_GOAL_ID,
   applyPlayersToRecord,
   badgeMap,
+  breakPair,
+  fieldSlotCount,
+  formPair,
   describeRemoteChange,
   diffPatch,
   emptyMatch,
   goalkeeperId,
   isGoalkeeper,
   migrateLegacy,
+  normalizeMatch,
   playTotal,
   playValue,
   playersFromMatch,
@@ -227,6 +231,175 @@ check('숨긴 득점자도 시즌 통계에 이름과 득점이 남는다', () =
   assert.equal(row.name, '떠난선수')
   assert.equal(row.g, 2)
   assert.equal(row.play, 1)
+})
+
+// --- 교체 페어(한 자리에 2명) -------------------------------------------
+function pairMatch() {
+  const m = emptyMatch('2026-12-14')
+  m.attendance = { a: 1, b: 2, c: 3 }
+  m.quarters[0].positions = { a: { x: 50, y: 70 }, c: { x: 20, y: 80 } }
+  return m
+}
+
+check('교체 페어: 붙이면 한 자리(1자리)·두 선수 0.5Q·불참은 참석으로', () => {
+  const m = pairMatch()
+  m.attendance.b = undefined
+  delete m.attendance.b
+  const n = formPair(m, 0, 'a', 'b')
+  assert(n, 'pair created')
+  assert.deepEqual(n.quarters[0].pairs, [['a', 'b']])
+  // 두 선수 좌표가 같은 자리
+  assert.deepEqual(n.quarters[0].positions.a, { x: 50, y: 70 })
+  assert.deepEqual(n.quarters[0].positions.b, { x: 50, y: 70 })
+  // 필드 자리 수: 페어 2명 + 단독 1명 = 2자리
+  assert.equal(fieldSlotCount(n, 0), 2)
+  // 출전: 페어 두 선수 모두 0.5, 단독 1
+  assert.equal(playValue(n, 0, 'a'), 0.5)
+  assert.equal(playValue(n, 0, 'b'), 0.5)
+  assert.equal(playValue(n, 0, 'c'), 1)
+  // 불참이던 b 는 참석(출석 순서 맨 뒤)으로 바뀐다
+  assert.equal(n.attendance.b, 4)
+  // 에너지 = 4 - 출전 → 3.5칸
+  assert.equal(badgeMap(n).a, '0.5')
+  assert.equal(badgeMap(n).b, '0.5')
+})
+
+check('교체 페어: 기록 표에서 직접 지정한 출전값이 우선한다', () => {
+  const n = formPair(pairMatch(), 0, 'a', 'c')
+  n.quarters[0].playOverride = { a: 1 }
+  assert.equal(playValue(n, 0, 'a'), 1)
+  assert.equal(playValue(n, 0, 'c'), 0.5)
+})
+
+check('교체 페어: 떼면 붙였던 선수는 벤치, 남은 선수는 다시 1Q', () => {
+  const n = formPair(pairMatch(), 0, 'a', 'c')
+  const off = breakPair(n, 0, 'c')
+  assert(off, 'pair broken')
+  assert.deepEqual(off.quarters[0].pairs, [])
+  assert.equal(off.quarters[0].positions.c, undefined)
+  assert.deepEqual(off.quarters[0].positions.a, { x: 50, y: 70 })
+  assert.equal(off.attendance.c, 3) // 그래도 참석(벤치)
+  assert.equal(playValue(off, 0, 'a'), 1)
+  assert.equal(playValue(off, 0, 'c'), 0)
+  assert.equal(fieldSlotCount(off, 0), 1)
+})
+
+check('교체 페어: 기준선수를 떼도 남은 선수가 그 자리에 1Q 로 남는다', () => {
+  const off = breakPair(formPair(pairMatch(), 0, 'a', 'c'), 0, 'a')
+  assert.deepEqual(off.quarters[0].pairs, [])
+  assert.deepEqual(off.quarters[0].positions.c, { x: 50, y: 70 })
+  assert.equal(playValue(off, 0, 'c'), 1)
+  assert.equal(playValue(off, 0, 'a'), 0)
+})
+
+check('교체 페어: 한 선수는 한 페어에만·같은 선수·배치 없는 선수는 붙지 않는다', () => {
+  const m = pairMatch()
+  assert.equal(formPair(m, 0, 'a', 'a'), null)
+  const n = formPair(m, 0, 'a', 'c')
+  assert.equal(formPair(n, 0, 'a', 'b'), null) // 이미 페어
+  assert.equal(formPair(n, 0, 'c', 'b'), null) // 이미 페어
+  assert.equal(formPair(m, 0, 'zz', 'b'), null) // 기준선수 배치 없음
+})
+
+check('교체 페어: 깨진 pairs 값은 조용히 버린다(배치 없는 선수·중복·3명째)', () => {
+  const m = pairMatch()
+  const raw = normalizeMatch(
+    {
+      ...m,
+      quarters: [
+        {
+          positions: { a: { x: 50, y: 70 }, b: { x: 50, y: 70 }, c: { x: 20, y: 80 } },
+          pairs: [
+            ['a', 'b'],
+            ['b', 'c'], // 중복 → 버림
+            ['a'], // 길이 오류 → 버림
+            ['c', 'zz'], // 배치 없는 선수 → 버림
+            ['x', 'x'], // 같은 선수 → 버림
+            'nope', // 형식 오류 → 버림
+          ],
+        },
+      ],
+    },
+    '2026-12-14',
+  )
+  assert.deepEqual(raw.quarters[0].pairs, [['a', 'b']])
+  assert.equal(fieldSlotCount(raw, 0), 2)
+})
+
+check('교체 페어: 1~4쿼터 어디서나 같은 규칙으로 동작한다', () => {
+  let m = pairMatch()
+  m.quarters = [0, 1, 2, 3].map((i) => ({
+    positions: { a: { x: 50, y: 60 + i }, c: { x: 20, y: 80 } },
+    opponentScore: 0,
+    stats: {},
+    playOverride: {},
+    pairs: [],
+  }))
+  for (let q = 0; q < 4; q += 1) m = formPair(m, q, 'a', 'c')
+  for (let q = 0; q < 4; q += 1) {
+    assert.deepEqual(m.quarters[q].pairs, [['a', 'c']], `${q + 1}Q pairs`)
+    assert.equal(fieldSlotCount(m, q), 1, `${q + 1}Q slots`)
+    assert.equal(playValue(m, q, 'a'), 0.5)
+    assert.equal(playValue(m, q, 'c'), 0.5)
+  }
+  // 4쿼터 모두 0.5 → 합계 2Q
+  assert.equal(playTotal(m, 'a'), 2)
+  assert.equal(playTotal(m, 'c'), 2)
+  // 시즌 통계도 같은 값
+  const row = seasonStats([m], [
+    { id: 'a', name: '효균', guest: false, hidden: false },
+  ]).find((r) => r.id === 'a')
+  assert.equal(row.play, 2)
+})
+
+check('교체 페어: 짝 선수를 불참으로 옮기면 페어가 풀리고 남은 선수는 1Q', () => {
+  const n = formPair(pairMatch(), 0, 'a', 'c')
+  const players = playersFromMatch(
+    [
+      { id: 'a', name: '효균', guest: false, hidden: false },
+      { id: 'b', name: '나', guest: false, hidden: false },
+      { id: 'c', name: '상민', guest: false, hidden: false },
+    ],
+    n,
+    0,
+  )
+  assert.equal(players.find((p) => p.id === 'c').pairRole, 'sub')
+  assert.equal(players.find((p) => p.id === 'a').pairRole, 'base')
+  const next = players.map((p) => (p.id === 'c' ? { ...p, group: 'absent', pos: null } : p))
+  const { match: after } = applyPlayersToRecord(
+    [
+      { id: 'a', name: '효균', guest: false, hidden: false },
+      { id: 'b', name: '나', guest: false, hidden: false },
+      { id: 'c', name: '상민', guest: false, hidden: false },
+    ],
+    n,
+    next,
+    0,
+  )
+  assert.deepEqual(after.quarters[0].pairs, [])
+  assert.equal(playValue(after, 0, 'a'), 1)
+  assert.equal(after.attendance.c, undefined)
+})
+
+check('교체 페어: 저장/동기화 데이터에 pairs 가 남고 좌표는 한 자리로 맞춰진다', () => {
+  const m = pairMatch()
+  const raw = normalizeMatch(
+    {
+      ...m,
+      quarters: [
+        {
+          positions: { a: { x: 50, y: 70 }, c: { x: 12.5, y: 88 } },
+          pairs: [['a', 'c']],
+        },
+      ],
+    },
+    '2026-12-14',
+  )
+  assert.deepEqual(raw.quarters[0].pairs, [['a', 'c']])
+  assert.deepEqual(raw.quarters[0].positions.c, { x: 50, y: 70 })
+  // diff 패치에도 pairs 가 실린다(서버 병합용)
+  const patch = diffPatch(m, raw)
+  assert(patch && patch.quarters && patch.quarters[0].pairs, 'patch has pairs')
 })
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)

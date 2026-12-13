@@ -422,6 +422,110 @@ body,
   opacity: 0.22;
 }
 
+/* ---------------- 교체 페어 말 (한 자리에 2명) ---------------- */
+/* 크기는 작전판 말(.token-on-pitch)의 --token-size 를 그대로 쓰고, 좌/우로 조금 넓힌다.
+   왼쪽 반=먼저 놓인 선수(파랑), 오른쪽 반=포개 붙인 교체 선수(청록).
+   두 선수 체력 게이지는 말 아래에 나란히 둔다 (이름을 가리지 않는다). */
+.token-pair {
+  width: calc(var(--token-size) * 1.62);
+  height: var(--token-size);
+  padding: 0;
+  display: block;
+  overflow: visible;
+  border-radius: calc(var(--token-size) * 0.5);
+  background: #1d4ed8;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  z-index: 11;
+}
+
+.token-pair .pair-half {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50.5%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  line-height: 1;
+  font-size: max(8px, calc(var(--token-size) * 0.235));
+  font-weight: 800;
+  letter-spacing: -0.4px;
+}
+
+.token-pair .pair-half .token-name {
+  max-width: 92%;
+  padding: 0 1px;
+}
+
+.token-pair .pair-base {
+  left: 0;
+  border-radius: 999px 0 0 999px;
+  background: linear-gradient(160deg, #7db1fb, #1d4ed8 82%);
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.token-pair .pair-sub {
+  right: 0;
+  border-radius: 0 999px 999px 0;
+  background: linear-gradient(160deg, #7fe6d3, #0f766e 84%);
+  color: #03221e;
+}
+
+.token-pair .pair-half.pair-guest {
+  background: linear-gradient(160deg, #fcd34d, #d97706 82%);
+  color: #241500;
+  text-shadow: none;
+}
+
+.token-pair .pair-divider {
+  position: absolute;
+  left: 50%;
+  top: 12%;
+  bottom: 12%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+}
+
+/* 두 선수 체력 게이지: 말 아래에 나란히 (왼쪽=기준 선수, 오른쪽=교체 선수) */
+.token-pair .pair-gauges {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--token-size) * -0.2);
+  transform: translateX(-50%);
+  display: flex;
+  gap: calc(var(--token-size) * 0.26);
+  pointer-events: none;
+}
+
+.token-pair .pair-gauges .energy {
+  position: static;
+  transform: none;
+  gap: 1px;
+  padding: 0.5px 1px;
+  z-index: 4;
+}
+
+.token-pair .pair-gauges .energy .energy-cell {
+  width: 3.5px;
+  height: 3px;
+}
+
+.token-pair:hover {
+  transform: translate(-50%, -50%) scale(1.05);
+  z-index: 13;
+}
+
+/* 다른 말 위로 끌어와 '교체 페어로 붙는다'는 표시 */
+.token.merge-target {
+  box-shadow: 0 0 0 4px rgba(134, 239, 172, 0.85), 0 6px 18px rgba(0, 0, 0, 0.5);
+  z-index: 14;
+}
+
 /* ---------------- 작전판 ---------------- */
 .pitch-area {
   grid-area: pitch;
@@ -564,6 +668,78 @@ body,
 
 .pitch-convert-hint strong {
   color: #86efac;
+}
+
+/* 다른 말 위에 포개 놓으면 교체 페어로 붙는다는 안내 (같은 자리, 문구만 다름) */
+.pitch-pair-hint {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(4, 30, 24, 0.82);
+  border: 1px solid rgba(125, 230, 211, 0.75);
+  color: #ccfbf1;
+  font-size: clamp(10px, 1.7vmin, 12.5px);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.pitch-pair-hint strong {
+  color: #7fe6d3;
+}
+
+/* 교체 페어 분리 선택창 (롱프레스/오래 누르기) */
+.pair-menu {
+  position: fixed;
+  z-index: 400;
+  min-width: 168px;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(10, 18, 26, 0.97);
+  border: 1px solid rgba(125, 230, 211, 0.5);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+  transform: translate(-50%, -100%);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pair-menu-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #7fe6d3;
+  padding: 0 4px 2px;
+  white-space: nowrap;
+}
+
+.pair-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e8eef6;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pair-menu button:hover {
+  background: rgba(125, 230, 211, 0.16);
+}
+
+.pair-menu button span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #93a7bc;
 }
 
 .pitch-caption {

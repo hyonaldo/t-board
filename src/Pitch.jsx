@@ -1,5 +1,5 @@
 import { GROUP, posYToScreenY } from './board'
-import Token from './Token'
+import Token, { PairToken } from './Token'
 
 // 우리 진영(하프 코트) 작전판 — 아래가 우리 골대, 위가 하프라인
 function PitchLines() {
@@ -77,13 +77,22 @@ export default function Pitch({
   dropActive,
   dropPoint,
   landedId,
+  pairTargetId = null,
   onPointerDown,
   onBackgroundPointerDown,
   badgeMap = {},
   children,
 }) {
   const onPitch = players.filter((p) => p.pos)
-  const showConvertHint = dragGroup === GROUP.ABSENT && dragMoved
+  const byId = new Map(players.map((p) => [p.id, p]))
+  // 교체 페어는 한 자리에 한 덩어리로 그린다 (기준선수 말 위에 교체선수를 포갠 모양)
+  const pairBases = onPitch.filter((p) => p.pairRole === 'base' && p.pairWith)
+  const singles = onPitch.filter((p) => !p.pairWith)
+  const energyOf = (id) => Math.max(0, Math.min(4, 4 - Number(badgeMap[id] || 0)))
+  const showConvertHint = dragGroup === GROUP.ABSENT && dragMoved && !pairTargetId
+  const showPairHint = Boolean(pairTargetId)
+  const isDragging = (p) =>
+    dragMoved && (dragPlayerId === p.id || (p.pairWith && dragPlayerId === p.pairWith))
 
   return (
     <div
@@ -107,23 +116,45 @@ export default function Pitch({
           <div className="pitch-empty" aria-hidden="true">
             <strong>선수 말을 끌어다 놓으세요</strong>
             <span>불참 선수를 그대로 끌어오면 참석으로 바뀝니다</span>
+            <span>이미 있는 말 위에 포개 놓으면 교체 페어가 됩니다</span>
           </div>
         )}
 
-        {onPitch.map((p) => (
+        {singles.map((p) => (
           <Token
             key={p.id}
             player={p}
             className="token-on-pitch"
             source="pitch"
             // 말 위 숫자 대신 4칸 에너지 (남은 에너지 = 4 - 출전 Q횟수)
-            energy={Math.max(0, Math.min(4, 4 - Number(badgeMap[p.id] || 0)))}
+            energy={energyOf(p.id)}
             landed={landedId === p.id}
-            ghost={dragPlayerId === p.id && dragMoved}
+            ghost={dragMoved && dragPlayerId === p.id}
+            mergeTarget={pairTargetId === p.id}
             style={{ left: `${p.pos.x}%`, top: `${posYToScreenY(p.pos.y)}%` }}
             onPointerDown={onPointerDown}
           />
         ))}
+
+        {pairBases.map((p) => {
+          const sub = byId.get(p.pairWith)
+          if (!sub) return null
+          return (
+            <PairToken
+              key={`pair-${p.id}`}
+              base={p}
+              sub={sub}
+              className="token-on-pitch"
+              baseEnergy={energyOf(p.id)}
+              subEnergy={energyOf(sub.id)}
+              landed={landedId === p.id || landedId === sub.id}
+              ghost={isDragging(p)}
+              mergeTarget={false}
+              style={{ left: `${p.pos.x}%`, top: `${posYToScreenY(p.pos.y)}%` }}
+              onPointerDown={onPointerDown}
+            />
+          )
+        })}
 
         {dropActive && dropPoint && (
           <div
@@ -131,6 +162,12 @@ export default function Pitch({
             aria-hidden="true"
             style={{ left: `${dropPoint.x}%`, top: `${dropPoint.y}%` }}
           />
+        )}
+
+        {showPairHint && (
+          <div className="pitch-pair-hint" aria-hidden="true">
+            놓으면 <strong>교체 페어</strong>로 붙습니다 · 0.5Q
+          </div>
         )}
 
         {showConvertHint && (

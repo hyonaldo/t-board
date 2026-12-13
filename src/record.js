@@ -27,7 +27,7 @@ export function isValidDateKey(s) {
 }
 
 export function emptyQuarter() {
-  return { positions: {}, opponentScore: 0, stats: {}, playOverride: {} }
+  return { positions: {}, opponentScore: 0, stats: {}, playOverride: {}, pairs: [] }
 }
 
 export function emptyMatch(date) {
@@ -40,6 +40,30 @@ export function emptyMatch(date) {
 }
 
 const clampInt = (n, min, max) => Math.max(min, Math.min(max, Math.round(Number(n) || 0)))
+
+// 교체 페어(한 자리에 2명) 정리 규칙:
+//  - pairs = [[기준선수, 교체선수], ...] — 기준선수는 먼저 그 자리에 있던 말
+//  - 두 선수 모두 그 쿼터에 배치(positions)가 있어야 하고, 한 선수는 한 페어에만 들어간다
+//  - 페어는 '한 자리'이므로 두 선수의 좌표를 기준선수 좌표로 맞춘다
+//  - 형식이 깨진 값(길이≠2, 같은 선수, 배치 없는 선수, 중복)은 조용히 버린다
+//   (서버에 예전/다른 기기 데이터가 섞여도 화면이 깨지지 않게)
+export function normalizePairs(rawPairs, positions) {
+  const out = []
+  if (!Array.isArray(rawPairs)) return out
+  const used = new Set()
+  for (const pair of rawPairs) {
+    if (!Array.isArray(pair) || pair.length !== 2) continue
+    const base = typeof pair[0] === 'string' ? pair[0] : null
+    const sub = typeof pair[1] === 'string' ? pair[1] : null
+    if (!base || !sub || base === sub) continue
+    if (used.has(base) || used.has(sub)) continue
+    if (!positions[base] || !positions[sub]) continue
+    used.add(base)
+    used.add(sub)
+    out.push([base, sub])
+  }
+  return out
+}
 
 function normalizeQuarter(q) {
   const src = q && typeof q === 'object' ? q : {}
@@ -63,12 +87,81 @@ function normalizeQuarter(q) {
   for (const [id, v] of Object.entries(src.playOverride || {})) {
     if (v === 0 || v === 0.5 || v === 1) playOverride[id] = v
   }
+  const pairs = normalizePairs(src.pairs, positions)
+  // 한 자리에 두 명: 교체 선수 좌표를 기준선수 자리로 붙인다
+  for (const [base, sub] of pairs) positions[sub] = { ...positions[base] }
   return {
     positions,
     opponentScore: clampInt(src.opponentScore, 0, 99),
     stats,
     playOverride,
+    pairs,
   }
+}
+
+// ---- 교체 페어 조회 도우미 ----------------------------------------------
+// partnerOf: 선수 id → 짝 선수 id (양방향)
+// baseOf   : 교체 선수 id → 기준 선수 id
+export function pairInfo(match, quarter) {
+  const q = match?.quarters?.[quarter]
+  const pairs = Array.isArray(q?.pairs) ? q.pairs : []
+  const partnerOf = new Map()
+  const baseOf = new Map()
+  for (const [base, sub] of pairs) {
+    partnerOf.set(base, sub)
+    partnerOf.set(sub, base)
+    baseOf.set(sub, base)
+  }
+  return { pairs, partnerOf, baseOf }
+}
+
+export function pairPartner(match, quarter, id) {
+  return pairInfo(match, quarter).partnerOf.get(id) || null
+}
+
+export function isPaired(match, quarter, id) {
+  return pairInfo(match, quarter).partnerOf.has(id)
+}
+
+// 필드 자리 수: 교체 페어 2명이 붙어 있어도 1자리로 센다.
+// 예) 단독 10자리 + 페어 1자리 = 11자리 (선수는 12명) → '필드 11 / 11'
+export function fieldSlotCount(match, quarter) {
+  const q = match?.quarters?.[quarter]
+  if (!q) return 0
+  const placed = Object.keys(q.positions || {}).length
+  const pairs = (Array.isArray(q.pairs) ? q.pairs : []).filter(
+    ([base, sub]) => q.positions?.[base] && q.positions?.[sub],
+  ).length
+  return Math.max(0, placed - pairs)
+}
+
+// 교체 페어 붙이기: base 자리에 sub 를 포개어 묶는다. 불참 선수는 참석으로 바뀐다.
+// 이미 페어에 속한 선수·배치 없는 기준선수·같은 선수는 null(변경 없음).
+export function formPair(match, quarter, baseId, subId) {
+  if (!baseId || !subId || baseId === subId) return null
+  const next = normalizeMatch(match, match.date)
+  const q = next.quarters[quarter]
+  if (!q.positions[baseId]) return null
+  if (q.pairs.some(([a, b]) => a === baseId || b === baseId || a === subId || b === subId)) return null
+  if (next.attendance[subId] == null) {
+    const maxSeq = Math.max(0, ...Object.values(next.attendance))
+    next.attendance[subId] = maxSeq + 1
+  }
+  q.positions[subId] = { ...q.positions[baseId] }
+  q.pairs = [...q.pairs, [baseId, subId]]
+  return normalizeMatch(next, next.date)
+}
+
+// 교체 페어 떼기: benchId 선수를 그 자리에서 빼 벤치(참석)로 돌려보낸다.
+// 남은 선수는 그 자리에 그대로 있고, 자동 출전은 다시 1Q 가 된다(페어의 0.5 사라짐).
+export function breakPair(match, quarter, benchId) {
+  const next = normalizeMatch(match, match.date)
+  const q = next.quarters[quarter]
+  const pair = q.pairs.find(([a, b]) => a === benchId || b === benchId)
+  if (!pair) return null
+  q.pairs = q.pairs.filter((p) => p !== pair)
+  delete q.positions[benchId]
+  return normalizeMatch(next, next.date)
 }
 
 export function normalizeMatch(raw, date) {
@@ -130,17 +223,22 @@ export function migrateLegacy(players, date) {
 // 명단+경기 → 기존 UI가 쓰는 players 배열 (현재 쿼터 기준)
 export function playersFromMatch(roster, match, quarter) {
   const q = match.quarters[quarter] || emptyQuarter()
+  const { partnerOf, baseOf } = pairInfo(match, quarter)
   return roster
     .filter((r) => !r.hidden)
     .map((r) => {
       const attending = match.attendance[r.id] != null
       const pos = attending ? q.positions[r.id] || null : null
+      // 교체 페어: pairWith=짝 id, pairRole='base'(먼저 놓인 말) | 'sub'(포개 붙인 말)
+      const pairWith = pos ? partnerOf.get(r.id) || null : null
       return {
         id: r.id,
         name: r.name,
         guest: r.guest,
         group: attending ? GROUP.ATTENDING : GROUP.ABSENT,
         pos: pos ? { x: pos.x, y: pos.y } : null,
+        pairWith,
+        pairRole: pairWith ? (baseOf.has(r.id) ? 'sub' : 'base') : null,
       }
     })
 }
@@ -185,7 +283,8 @@ export function applyPlayersToRecord(roster, match, players, quarter) {
       delete q.positions[r.id]
     }
   }
-  return { roster: [...byId.values()], match: nextMatch }
+  // 배치를 잃은 선수의 교체 페어는 여기서 정리된다(짝만 남아 1Q 로 돌아간다).
+  return { roster: [...byId.values()], match: normalizeMatch(nextMatch, nextMatch.date) }
 }
 
 export function attendanceOrder(match) {
@@ -341,6 +440,9 @@ export function playValue(match, quarter, id) {
   if (q.playOverride[id] != null) return q.playOverride[id]
   const pos = q.positions[id]
   if (!pos) return 0
+  // 교체 페어의 두 선수는 그 쿼터를 나눠 뛰는 것으로 보고 자동 0.5Q
+  // (기록 표에서 직접 지정한 값이 있으면 위 playOverride 가 먼저다)
+  if (isPaired(match, quarter, id)) return 0.5
   return isGoalkeeper(match, quarter, id) ? 0 : 1
 }
 

@@ -16,9 +16,11 @@ import {
 } from './board'
 import {
   applyPlayersToRecord,
+  breakPair,
   describeRemoteChange,
   diffPatch,
   emptyMatch,
+  formPair,
   isGoalkeeper,
   isGoalkeeperPos,
   isValidDateKey,
@@ -40,7 +42,7 @@ import RosterDialog from './RosterDialog'
 import RosterImportDialog from './RosterImportDialog'
 import ShareDialog from './ShareDialog'
 import StatsDialog from './StatsDialog'
-import Token from './Token'
+import Token, { PairToken } from './Token'
 import { buildImportPlan } from './rosterImport'
 import {
   PENDING_QUEUE_KEY,
@@ -61,6 +63,8 @@ const SYNC_LABEL = {
 const API_BASE = SYNC_API_URL.replace(/\/state$/, '')
 const V2_CACHE_KEY = 't-board-v2-cache'
 const DOUBLE_TAP_MS = 380
+// 교체 페어 말을 꾹 누르고 있으면 분리 선택창이 열린다 (모바일 롱프레스·PC 길게 누르기)
+const LONG_PRESS_MS = 450
 
 function makeId() {
   return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -111,8 +115,29 @@ function dropTargetAt(clientX, clientY) {
   return { id, after }
 }
 
-function loadLocalState() {
-  const today = todayKey()
+// 작전판에서 손을 놓은 자리 근처에 있는 말 (교체 페어로 포개 붙일 대상).
+// 말 중심에서 반지름의 62% 안쪽에 놓여야 '포개 놓은' 것으로 본다.
+// 이미 교체 페어인 말은 subId 가 같이 돌아오므로 3명째로 판단할 수 있다.
+function pitchTokenAt(clientX, clientY, excludeIds = []) {
+  if (typeof document === 'undefined') return null
+  let best = null
+  for (const el of document.querySelectorAll('.pitch .token')) {
+    const id = el.getAttribute('data-player-id')
+    const subId = el.getAttribute('data-pair-sub')
+    if (!id) continue
+    if (excludeIds.includes(id) || (subId && excludeIds.includes(subId))) continue
+    const r = el.getBoundingClientRect()
+    if (!r.width || !r.height) continue
+    const dist = Math.hypot(clientX - (r.left + r.width / 2), clientY - (r.top + r.height / 2))
+    const limit = Math.max(16, Math.min(r.width, r.height) * 0.62)
+    if (dist <= limit && (!best || dist < best.dist)) {
+      best = { id, subId: subId || null, dist, rect: r }
+    }
+  }
+  return best
+}
+
+function loadLocalState() {  const today = todayKey()
   try {
     const raw = localStorage.getItem(V2_CACHE_KEY)
     if (raw) {
@@ -153,6 +178,10 @@ export default function App() {
   const [statsOpen, setStatsOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [landedId, setLandedId] = useState(null)
+  // 교체 페어로 붙을 대상 말 (끝어오는 중 하이라이트 + 안내)
+  const [pairTargetId, setPairTargetId] = useState(null)
+  // 교체 페어 분리 선택창 (롱프레스)
+  const [pairMenu, setPairMenu] = useState(null)
 
   const pitchRef = useRef(null)
   const zoneRefs = {
@@ -178,6 +207,10 @@ export default function App() {
   const landedTimerRef = useRef(0)
   const menuRef = useRef(null)
   const lastTapRef = useRef(null)
+  const pressTimerRef = useRef(0)
+  const pairTargetRef = useRef(null)
+  const pairMenuRef = useRef(null)
+  const recordedIdsRef = useRef(new Set())
   // 로컬 편집 세대 번호: 폴링 응답이 내 편집보다 오래된 것인지 판단한다(#16·#17).
   const localSeqRef = useRef(0)
   // 마지막 로컬 편집 뒤 잠시(REMOTE_HOLD_MS)는 원격 변경 반영을 미룬다.
@@ -219,6 +252,23 @@ export default function App() {
       window.removeEventListener('keydown', onKey)
     }
   }, [menuOpen])
+
+  // 교체 페어 분리 선택창: 바깥을 누르거나 Esc 로 닫기
+  useEffect(() => {
+    if (!pairMenu) return
+    const onDown = (e) => {
+      if (!pairMenuRef.current?.contains(e.target)) setPairMenu(null)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') setPairMenu(null)
+    }
+    window.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [pairMenu])
 
   // 로컬 캐시 (v2 + 기존 키 병행)
   useEffect(() => {
@@ -457,6 +507,31 @@ export default function App() {
     commitApp(prev, { undo: false })
     showToast('되돌렸습니다')
   }, [commitApp, showToast])
+
+  // 교체 페어에서 한 선수만 떼어 벤치로 보낸다 (롱프레스 분리 선택창).
+  // 남은 선수는 그 자리 그대로, 자동 출전은 다시 1Q.
+  const detachPair = useCallback(
+    (benchId) => {
+      if (!pairMenu) return
+      const { baseId, subId } = pairMenu
+      setPairMenu(null)
+      const nameOf = (id) => rosterRef.current.find((r) => r.id === id)?.name || id
+      const nextMatch = breakPair(matchRef.current, quarterRef.current, benchId)
+      if (!nextMatch) return
+      commitApp({
+        roster: rosterRef.current,
+        match: nextMatch,
+        quarter: quarterRef.current,
+        players: playersFromMatch(rosterRef.current, nextMatch, quarterRef.current),
+      })
+      showToast(
+        `✓ ${nameOf(baseId)}/${nameOf(subId)} · 교체 페어 해제 (${nameOf(benchId)} 벤치)`,
+        2400,
+      )
+      markLanded(benchId, [10, 30, 10])
+    },
+    [commitApp, markLanded, pairMenu, showToast],
+  )
 
   const applyRosterImport = useCallback(
     (parsed, source = '캡처') => {
@@ -743,6 +818,20 @@ export default function App() {
     const markLanded = (...args) => api().markLanded(...args)
     const zoneAt = (...args) => api().zoneAt(...args)
 
+    // 교체 페어로 붙을 대상 표시 (드래그 중에만)
+    const updatePairTarget = (clientX, clientY, draggedId) => {
+      const dragged = playersRef.current.find((p) => p.id === draggedId)
+      const found = dragged && !dragged.pairWith
+        ? pitchTokenAt(clientX, clientY, [draggedId])
+        : null
+      const nextId = found ? found.id : null
+      if (pairTargetRef.current !== nextId) {
+        pairTargetRef.current = nextId
+        setPairTargetId(nextId)
+      }
+      return found
+    }
+
     const onMove = (e) => {
       const current = dragRef.current
       if (!current) return
@@ -784,6 +873,7 @@ export default function App() {
         dragRef.current = next
         setDrag(next)
         setHoverZone(zoneAt(e.clientX, e.clientY))
+        updatePairTarget(e.clientX, e.clientY, current.id)
         return
       }
 
@@ -810,6 +900,10 @@ export default function App() {
       setDrag(next)
       const zone = moved ? zoneAt(e.clientX, e.clientY) : null
       setHoverZone(zone)
+      if (moved) {
+        window.clearTimeout(pressTimerRef.current)
+        updatePairTarget(e.clientX, e.clientY, current.id)
+      }
 
       // 명단 캐러셀 가장자리에 말을 들고 가면 그쪽으로 살살 스크롤해 넣을 자리를 보여준다
       if (moved && (zone === 'attending' || zone === 'absent')) {
@@ -823,9 +917,12 @@ export default function App() {
     }
 
     const finish = () => {
+      window.clearTimeout(pressTimerRef.current)
       dragRef.current = null
+      pairTargetRef.current = null
       setDrag(null)
       setHoverZone(null)
+      setPairTargetId(null)
     }
 
     // 브라우저가 스크롤을 가져가거나 제스처가 취소되면 드롭으로 처리하지 않는다
@@ -862,22 +959,56 @@ export default function App() {
       const player = playersRef.current.find((p) => p.id === current.id)
       if (!player) return
       const zone = zoneAt(e.clientX, e.clientY)
+      const nameOf = (id) => rosterRef.current.find((r) => r.id === id)?.name || id
+      // 교체 페어에 속한 말은 두 명이 함께 움직인다
+      const pairIds = player.pairWith ? [player.id, player.pairWith] : [player.id]
+      const pairNames = pairIds.map(nameOf).join('/')
 
       // 1) 작전판에 놓기 — 불참 선수는 자동으로 참석으로 바뀐다
       if (zone === 'pitch') {
+        // 1-a) 이미 있는 말 위에 포개 놓으면 교체 페어 (한 자리에 2명, 각 0.5Q)
+        const target = player.pairWith ? null : pitchTokenAt(e.clientX, e.clientY, [current.id])
+        if (target) {
+          // 이미 2명이 짝인 자리에는 3명째를 받지 않는다 (원래 자리로 돌려보냄)
+          if (target.subId) {
+            showToast(`⚠ ${nameOf(target.id)}/${nameOf(target.subId)} 자리는 교체 페어 2명이에요`, 2400)
+            markLanded(current.id, 6)
+            return
+          }
+          const nextMatch = formPair(matchRef.current, quarterRef.current, target.id, current.id)
+          if (nextMatch) {
+            commitApp({
+              roster: rosterRef.current,
+              match: nextMatch,
+              quarter: quarterRef.current,
+              players: playersFromMatch(rosterRef.current, nextMatch, quarterRef.current),
+            })
+            const converted = player.group === GROUP.ABSENT
+            showToast(
+              `✓ ${nameOf(target.id)}/${player.name} · 교체 페어${converted ? ' (불참 → 참석)' : ''} · 0.5Q씩`,
+              2600,
+            )
+            markLanded(current.id, [12, 30, 12])
+            return
+          }
+        }
+
         const rect = pitchRef.current.getBoundingClientRect()
         const xPct = ((e.clientX - rect.left) / rect.width) * 100
         const yPct = ((e.clientY - rect.top) / rect.height) * 100
         const pos = { x: clampPitchX(xPct), y: screenYToPosY(yPct) }
         const converted = player.group === GROUP.ABSENT
+        // 교체 페어 말은 두 명 다 같은 자리로 옮긴다 (짧은 드래그 = 페어 통째로 이동)
         commitPlayers((prev) =>
           prev.map((p) =>
-            p.id === current.id
+            pairIds.includes(p.id)
               ? { ...p, pos, group: GROUP.ATTENDING }
               : p,
           ),
         )
-        if (isGoalkeeper(matchRef.current, quarterRef.current, player.id)) {
+        if (player.pairWith) {
+          showToast(`✓ ${pairNames} · 교체 페어 이동`)
+        } else if (isGoalkeeper(matchRef.current, quarterRef.current, player.id)) {
           showToast(`⚠ ${player.name} · GK 자리 · 출전 0`, 2200)
         } else {
           showToast(converted ? `✓ ${player.name} · 불참 → 참석 · 필드 배치` : `✓ ${player.name} · 필드 배치`)
@@ -893,12 +1024,18 @@ export default function App() {
           markLanded(current.id, 6)
           return
         }
+        // 오늘 기록(출전·골·어시)이 남은 선수를 불참으로 보내면 경고 (기록은 지우지 않는다)
+        const recorded = pairIds.filter((id) => recordedIdsRef.current.has(id))
         commitPlayers((prev) =>
           prev.map((p) =>
-            p.id === current.id ? { ...p, group: GROUP.ABSENT, pos: null } : p,
+            pairIds.includes(p.id) ? { ...p, group: GROUP.ABSENT, pos: null } : p,
           ),
         )
-        showToast(`✓ ${player.name} · 불참 명단에 넣음`)
+        if (recorded.length) {
+          showToast(`⚠️ ${recorded.map(nameOf).join('/')} · 불참 (오늘 기록이 남아 있어요)`, 2800)
+        } else {
+          showToast(pairIds.length > 1 ? `✓ ${pairNames} · 불참 명단에 넣음` : `✓ ${player.name} · 불참 명단에 넣음`)
+        }
         markLanded(current.id, [10, 40, 10])
         return
       }
@@ -906,6 +1043,17 @@ export default function App() {
       // 3) 참석 영역에 놓기 — 불참 선수는 참석으로 바뀌고, 필드 선수는 벤치로 돌아온다.
       //    이미 참석 명단에 있는 선수를 다른 말 위에 놓으면 도착 순서를 옮긴다.
       if (zone === 'attending') {
+        // 교체 페어 말을 참석 명단으로 내리면 페어가 풀리고 두 명 다 벤치로
+        if (player.pairWith) {
+          commitPlayers((prev) =>
+            prev.map((p) =>
+              pairIds.includes(p.id) ? { ...p, group: GROUP.ATTENDING, pos: null } : p,
+            ),
+          )
+          showToast(`✓ ${pairNames} · 참석 명단으로 복귀 (페어 해제)`)
+          markLanded(current.id, 12)
+          return
+        }
         if (player.group === GROUP.ATTENDING && !player.pos) {
           const target = dropTargetAt(e.clientX, e.clientY)
           const next = target && target.id !== current.id
@@ -939,8 +1087,10 @@ export default function App() {
 
       // 4) 그 밖으로 끌어내면 벤치로 복귀 (상태는 그대로)
       if (player.pos) {
-        commitPlayers((prev) => prev.map((p) => (p.id === current.id ? { ...p, pos: null } : p)))
-        showToast(`✓ ${player.name} · 벤치로 복귀`)
+        commitPlayers((prev) =>
+          prev.map((p) => (pairIds.includes(p.id) ? { ...p, pos: null } : p)),
+        )
+        showToast(player.pairWith ? `✓ ${pairNames} · 벤치로 복귀 (페어 해제)` : `✓ ${player.name} · 벤치로 복귀`)
         markLanded(current.id, 10)
         return
       }
@@ -982,13 +1132,31 @@ export default function App() {
     // 말 위에서 시작한 손짓은 앱이 판정한다(가로=캐러셀 스크롤, 세로=말 드래그).
     // 브라우저 네이티브 스크롤이 먼저 가져가지 않게 기본 동작을 막는다.
     e.preventDefault()
+    window.clearTimeout(pressTimerRef.current)
 
     const now = performance.now()
     const tap = lastTapRef.current
     // 작전판 위의 말을 두 번 탭하면 벤치로 복귀 (모바일 더블탭 / 데스크톱 더블클릭)
+    // 교체 페어 말이면 나중에 붙인 교체 선수(sub)만 벤치로 나가고 기준 선수는 1Q 로 남는다.
     if (player.pos && tap && tap.id === player.id && now - tap.t < DOUBLE_TAP_MS) {
       lastTapRef.current = null
       setDrag(null)
+      if (player.pairWith) {
+        const benchId = player.pairRole === 'sub' ? player.id : player.pairWith
+        const nextMatch = breakPair(matchRef.current, quarterRef.current, benchId)
+        if (nextMatch) {
+          commitApp({
+            roster: rosterRef.current,
+            match: nextMatch,
+            quarter: quarterRef.current,
+            players: playersFromMatch(rosterRef.current, nextMatch, quarterRef.current),
+          })
+          const nameOf = (id) => rosterRef.current.find((r) => r.id === id)?.name || id
+          showToast(`✓ ${nameOf(player.id)}/${nameOf(player.pairWith)} · 교체 페어 해제 (${nameOf(benchId)} 벤치)`, 2400)
+          markLanded(benchId, [10, 30, 10])
+          return
+        }
+      }
       commitPlayers((prev) => prev.map((p) => (p.id === player.id ? { ...p, pos: null } : p)))
       showToast(`✓ ${player.name} · 벤치로 복귀`)
       markLanded(player.id, 10)
@@ -1013,6 +1181,23 @@ export default function App() {
     }
     dragRef.current = next
     setDrag(next)
+
+    // 교체 페어 말을 꾮 누르고 있으면(움직이지 않으면) 분리 선택창을 연다.
+    // 두 선수 중 누구를 벤치로 보낼지 그 자리에서 고를 수 있다.
+    if (player.pos && player.pairWith) {
+      const baseId = player.pairRole === 'sub' ? player.pairWith : player.id
+      const subId = player.pairRole === 'sub' ? player.id : player.pairWith
+      pressTimerRef.current = window.setTimeout(() => {
+        const cur = dragRef.current
+        if (!cur || cur.moved || cur.mode === 'scroll' || cur.mode === 'pending') return
+        lastTapRef.current = null
+        dragRef.current = null
+        setDrag(null)
+        setHoverZone(null)
+        setPairMenu({ baseId, subId, x: cur.clientX, y: cur.clientY })
+        markLanded(baseId, [14, 30, 14])
+      }, LONG_PRESS_MS)
+    }
   }
 
   const switchQuarter = (nextQuarter) => {
@@ -1137,6 +1322,11 @@ export default function App() {
         .filter(([id]) => nextMatch.attendance[id] != null)
         .map(([id, pos]) => [id, { ...pos }]),
     )
+    // 교체 페어도 같이 복사한다 (두 선수가 다 참석·배치일 때만)
+    nextMatch.quarters[q].pairs = (matchRef.current.quarters[q - 1].pairs || []).filter(
+      ([base, sub]) => nextMatch.attendance[base] != null && nextMatch.attendance[sub] != null,
+    )
+    nextMatch.quarters[q] = normalizeMatch(nextMatch, nextMatch.date).quarters[q]
     commitApp({
       roster: rosterRef.current,
       match: nextMatch,
@@ -1263,12 +1453,18 @@ export default function App() {
   }, [])
 
   const totals = useMemo(() => countGroups(players), [players])
-  const onPitchCount = totals.onPitch
+  // 필드 자리 수: 교체 페어 2명이 붙어 있어도 1자리로 센다.
+  // (단독 10자리 + 페어 1자리 = 11자리 → 선수가 12명이어도 '필드 11 / 11')
+  const onPitchCount = useMemo(
+    () => players.filter((p) => p.pos && p.pairRole !== 'sub').length,
+    [players],
+  )
   const countClass =
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
   const badgeMap = useMemo(() => buildBadgeMap(match), [match])
   // 불참 말의 '!' 경고: 오늘 기록(출전·골·어시)이 남은 선수
   const recordedIds = useMemo(() => buildRecordedIds(match), [match])
+  recordedIdsRef.current = recordedIds
   // 참석 명단 정렬·순번에 쓰는 출석(도착) 순서
   const attendOrder = useMemo(() => {
     const map = {}
@@ -1445,6 +1641,7 @@ export default function App() {
           dropActive={Boolean(drag?.moved && hoverZone === 'pitch')}
           dropPoint={dropPoint}
           landedId={landedId}
+          pairTargetId={pairTargetId}
           onPointerDown={startDrag}
           badgeMap={badgeMap}
         />
@@ -1474,12 +1671,47 @@ export default function App() {
       </Bench>
 
       {draggedPlayer && drag?.moved && drag.mode === 'drag' && (
-        <Token
-          player={draggedPlayer}
-          floating
-          badge={badgeMap[draggedPlayer.id]}
-          style={{ left: drag.clientX, top: drag.clientY }}
-        />
+        draggedPlayer.pairWith ? (
+          <PairToken
+            base={draggedPlayer}
+            sub={players.find((p) => p.id === draggedPlayer.pairWith) || draggedPlayer}
+            floating
+            baseEnergy={Math.max(0, 4 - Number(badgeMap[draggedPlayer.id] || 0))}
+            subEnergy={Math.max(0, 4 - Number(badgeMap[draggedPlayer.pairWith] || 0))}
+            style={{ left: drag.clientX, top: drag.clientY }}
+          />
+        ) : (
+          <Token
+            player={draggedPlayer}
+            floating
+            badge={badgeMap[draggedPlayer.id]}
+            style={{ left: drag.clientX, top: drag.clientY }}
+          />
+        )
+      )}
+
+      {pairMenu && (
+        <div
+          className="pair-menu"
+          ref={pairMenuRef}
+          role="menu"
+          aria-label="교체 페어 분리"
+          style={{ left: pairMenu.x, top: pairMenu.y - 12 }}
+        >
+          <span className="pair-menu-title">교체 페어 분리</span>
+          {[pairMenu.baseId, pairMenu.subId].map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitem"
+              data-detach={id}
+              onClick={() => detachPair(id)}
+            >
+              {roster.find((r) => r.id === id)?.name || id}
+              <span>벤치로</span>
+            </button>
+          ))}
+        </div>
       )}
 
       {rosterOpen && (

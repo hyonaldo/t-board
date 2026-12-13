@@ -1,5 +1,26 @@
 import { GROUP, isGuestPlayer } from './board.js'
 
+// 4칸 에너지 게이지 (남은 출전 여유 = 4 - 출전Q). 0.5칸은 반만 채운다.
+function EnergyCells({ value, className = '' }) {
+  if (value == null) return null
+  const cells = [0, 1, 2, 3].map((i) => {
+    const fill = Math.max(0, Math.min(1, value - i))
+    return { i, pct: `${Math.round(fill * 100)}%` }
+  })
+  return (
+    <span className={`energy ${className}`} aria-hidden="true">
+      {cells.map(({ i, pct }) => (
+        <i className="energy-cell" key={i}>
+          <b style={{ width: pct }} />
+        </i>
+      ))}
+    </span>
+  )
+}
+
+const playText = (used) =>
+  Number.isInteger(used) ? String(used) : Number(used).toFixed(1)
+
 // 동그란 선수 말 (벤치/작전판 공용)
 // badge 종류
 //  - order: 참석 영역 '도착 순서' (흰 배지, 앞에서부터 1·2·3…)
@@ -19,6 +40,7 @@ export default function Token({
   badgeKind = 'play',
   energy = null,
   warn = false,
+  mergeTarget = false,
   style,
   className = '',
 }) {
@@ -43,21 +65,14 @@ export default function Token({
       : badgeKind === 'order'
         ? `${player.name} 도착 순서 ${badgeValue}`
         : `${player.name} 출전 ${badgeValue}쿼터`
-  const energyCells =
-    energyValue == null
-      ? null
-      : [0, 1, 2, 3].map((i) => {
-          const fill = Math.max(0, Math.min(1, energyValue - i))
-          return { i, fill, pct: `${Math.round(fill * 100)}%` }
-        })
   const energyLabel =
     energyValue == null
       ? null
-      : `${player.name} 출전 ${Number.isInteger(4 - energyValue) ? 4 - energyValue : (4 - energyValue).toFixed(1)}쿼터 · 에너지 ${energyValue}칸`
+      : `${player.name} 출전 ${playText(4 - energyValue)}쿼터 · 에너지 ${energyValue}칸`
 
   return (
     <div
-      className={`token ${groupClass} ${ghost ? 'ghost-origin' : ''} ${floating ? 'token-dragging' : ''} ${landed ? 'just-landed' : ''} ${className}`}
+      className={`token ${groupClass} ${ghost ? 'ghost-origin' : ''} ${floating ? 'token-dragging' : ''} ${landed ? 'just-landed' : ''} ${mergeTarget ? 'merge-target' : ''} ${className}`}
       style={style}
       data-player-id={player.id}
       data-group={player.group}
@@ -74,16 +89,55 @@ export default function Token({
           !
         </span>
       )}
-      {energyCells && (
-        <span className="energy" aria-hidden="true">
-          {energyCells.map(({ i, pct }) => (
-            <i className="energy-cell" key={i}>
-              <b style={{ width: pct }} />
-            </i>
-          ))}
-        </span>
-      )}
+      <EnergyCells value={energyValue} />
       <span className="token-name">{player.name}</span>
+    </div>
+  )
+}
+
+// 교체 페어 말 — 한 자리(말 하나 크기) 안에 두 선수를 좌/우 반씩 나눠 보여준다.
+//  왼쪽: 먼저 그 자리에 있던 선수(base, 파랑) · 오른쪽: 포개 붙인 교체 선수(sub, 청록)
+//  체력 게이지는 말 아래에 두 선수 것으로 나란히 둔다(이름을 가리지 않는다).
+//  불참 선수는 페어에 들어오는 순간 참석이 되므로 항상 참석 색이다.
+export function PairToken({
+  base,
+  sub,
+  baseEnergy = null,
+  subEnergy = null,
+  onPointerDown,
+  ghost = false,
+  floating = false,
+  landed = false,
+  mergeTarget = false,
+  source = 'pitch',
+  style,
+  className = '',
+}) {
+  const baseClass = isGuestPlayer(base) ? 'pair-guest' : ''
+  const subClass = isGuestPlayer(sub) ? 'pair-guest' : ''
+  return (
+    <div
+      className={`token token-pair ${ghost ? 'ghost-origin' : ''} ${floating ? 'token-dragging' : ''} ${landed ? 'just-landed' : ''} ${mergeTarget ? 'merge-target' : ''} ${className}`}
+      style={style}
+      data-player-id={base.id}
+      data-pair="true"
+      data-pair-sub={sub.id}
+      data-pair-energy-base={baseEnergy == null ? undefined : baseEnergy}
+      data-pair-energy-sub={subEnergy == null ? undefined : subEnergy}
+      aria-label={`${base.name} / ${sub.name} 교체 페어 · ${base.name} ${playText(4 - (baseEnergy ?? 4))}Q · ${sub.name} ${playText(4 - (subEnergy ?? 4))}Q · 눌러서 옮기기, 두 번 탭하면 분리`}
+      onPointerDown={onPointerDown ? (e) => onPointerDown(e, base, source) : undefined}
+    >
+      <span className={`pair-half pair-base ${baseClass}`}>
+        <span className="token-name">{base.name}</span>
+      </span>
+      <span className={`pair-half pair-sub ${subClass}`}>
+        <span className="token-name">{sub.name}</span>
+      </span>
+      <span className="pair-divider" aria-hidden="true" />
+      <span className="pair-gauges" aria-hidden="true">
+        <EnergyCells value={baseEnergy} className="energy-pair" />
+        <EnergyCells value={subEnergy} className="energy-pair" />
+      </span>
     </div>
   )
 }

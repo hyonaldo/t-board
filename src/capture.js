@@ -17,7 +17,57 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath()
 }
 
-const fitCanvasText = (ctx, text, maxWidth) => fitTextToWidth(text, maxWidth, (t) => ctx.measureText(t).width)
+function fitCanvasText(ctx, text, maxWidth) {
+  return fitTextToWidth(text, maxWidth, (t) => ctx.measureText(t).width)
+}
+
+// 교체 페어 말: 한 자리(원 하나) 안에 두 선수를 위/아래 반씩 나눠 그린다.
+// (화면의 '반반 나뉜 말'과 같은 모양 — 결과 이미지에서도 한 자리로 보인다)
+function drawPairDisc(ctx, cx, cy, r, baseName, subName, baseColors, subColors) {
+  const [baseLight, baseDark] = baseColors
+  const [subLight, subDark] = subColors
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  ctx.clip()
+
+  const baseGrad = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.55, r * 0.15, cx, cy, r)
+  baseGrad.addColorStop(0, baseLight)
+  baseGrad.addColorStop(1, baseDark)
+  ctx.fillStyle = baseGrad
+  ctx.fillRect(cx - r, cy - r, r * 2, r)
+
+  const subGrad = ctx.createRadialGradient(cx - r * 0.35, cy + r * 0.55, r * 0.15, cx, cy, r)
+  subGrad.addColorStop(0, subLight)
+  subGrad.addColorStop(1, subDark)
+  ctx.fillStyle = subGrad
+  ctx.fillRect(cx - r, cy, r * 2, r)
+  ctx.restore()
+
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  ctx.strokeStyle = 'rgba(255,255,255,0.92)'
+  ctx.lineWidth = Math.max(1.5, r * 0.11)
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.moveTo(cx - r * 0.84, cy)
+  ctx.lineTo(cx + r * 0.84, cy)
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'
+  ctx.lineWidth = Math.max(1, r * 0.08)
+  ctx.stroke()
+
+  const fontSize = Math.max(8, Math.round(r * 0.42))
+  ctx.font = `800 ${fontSize}px -apple-system, "Apple SD Gothic Neo", sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const width = r * 1.62
+  ctx.fillStyle = '#ffffff'
+  ctx.fillText(fitCanvasText(ctx, baseName, width), cx, cy - r * 0.44)
+  ctx.fillStyle = '#03221e'
+  ctx.fillText(fitCanvasText(ctx, subName, width), cx, cy + r * 0.46)
+  ctx.textAlign = 'left'
+}
 
 function dateLabel() {
   const now = new Date()
@@ -128,10 +178,12 @@ export async function buildBoardImageBlob(pitchEl, players) {
   ctx.fillText(dateLabel(), textX, headerH / 2 + titleSize * 0.62)
 
   const onPitch = players.filter((p) => p.pos)
+  // 필드 자리 수: 교체 페어 2명은 1자리 (화면 카운터와 같은 기준)
+  const slots = onPitch.filter((p) => p.pairRole !== 'sub')
   ctx.textAlign = 'right'
-  ctx.fillStyle = onPitch.length === 11 ? '#86efac' : onPitch.length > 11 ? '#fdba74' : '#cbd5e1'
+  ctx.fillStyle = slots.length === 11 ? '#86efac' : slots.length > 11 ? '#fdba74' : '#cbd5e1'
   ctx.font = `800 ${Math.round(titleSize * 0.85)}px -apple-system, "Apple SD Gothic Neo", sans-serif`
-  ctx.fillText(`필드 ${onPitch.length}명`, W - 18, headerH / 2)
+  ctx.fillText(`필드 ${slots.length}명`, W - 18, headerH / 2)
   ctx.textAlign = 'left'
 
   const top = headerH
@@ -186,8 +238,24 @@ export async function buildBoardImageBlob(pitchEl, players) {
   const fontSize = Math.max(9, Math.round(tokenSize * 0.27))
 
   for (const p of onPitch) {
+    if (p.pairRole === 'sub') continue
     const cx = (p.pos.x / 100) * W
     const cy = top + (posYToScreenY(p.pos.y) / 100) * H
+
+    // 교체 페어: 한 자리에 두 이름을 위/아래 반씩
+    if (p.pairWith) {
+      const partner = players.find((x) => x.id === p.pairWith)
+      const baseColors = TOKEN_COLORS[isGuestPlayer(p) ? 'guest' : GROUP.ATTENDING]
+      const subColors = ['#7fe6d3', '#0f766e', '#03221e']
+      ctx.save()
+      ctx.shadowColor = 'rgba(0,0,0,0.45)'
+      ctx.shadowBlur = 8
+      ctx.shadowOffsetY = 3
+      drawPairDisc(ctx, cx, cy, radius, p.name, partner ? partner.name : '', baseColors, subColors)
+      ctx.restore()
+      continue
+    }
+
     const [light, dark, textColor] =
       TOKEN_COLORS[isGuestPlayer(p) && p.group !== GROUP.ABSENT ? 'guest' : p.group] ||
       TOKEN_COLORS[GROUP.ATTENDING]
@@ -242,19 +310,36 @@ export async function saveBoardImage(pitchEl, players) {
 // 미니 작전판 말 배치 계산 — 그림과 테스트가 같은 값을 쓰도록 순수 함수로 분리한다(#22).
 // 말 반지름보다 두 말 사이 거리가 가까우면(특히 수비 라인·골키퍼) 서로 조금씩 밀어
 // 최소 간격을 확보한다. 포메이션은 몇 px만 움직이고, 이름이 서로 가려지지 않는다.
-export function layoutMiniPitchTokens(positions, entries, w, h) {
+export function layoutMiniPitchTokens(positions, entries, w, h, pairs = []) {
   const radius = Math.max(16, Math.min(28, w * 0.052))
   const minDist = radius * 2 + 2
   const pad = radius + 5
+  const partnerOf = new Map()
+  const baseOf = new Map()
+  for (const pair of Array.isArray(pairs) ? pairs : []) {
+    if (!Array.isArray(pair) || pair.length !== 2) continue
+    const [base, sub] = pair
+    if (!base || !sub) continue
+    partnerOf.set(base, sub)
+    partnerOf.set(sub, base)
+    baseOf.set(sub, base)
+  }
   const items = []
   for (const [id, pos] of Object.entries(positions || {})) {
     if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) continue
+    // 교체 페어는 한 자리 — 교체 선수(sub)는 따로 그리지 않고 기준선수 말 안에 넣는다
+    if (baseOf.has(id)) continue
     const entry = entries.get(id)
     if (!entry) continue
+    const partnerId = partnerOf.get(id)
+    const partner = partnerId ? entries.get(partnerId) : null
+    if (partnerId && !partner) continue
     items.push({
       id,
       name: entry.name,
       guest: Boolean(entry.guest),
+      pairName: partner ? `${entry.name}/${partner.name}` : null,
+      subName: partner ? partner.name : null,
       cx: (pos.x / 100) * w,
       cy: (posYToScreenY(pos.y) / 100) * h,
     })
@@ -292,6 +377,7 @@ export function layoutMiniPitchTokens(positions, entries, w, h) {
     ...t,
     r: radius,
     fontSize: Math.max(10, Math.round(radius * 0.5)),
+    pairFontSize: Math.max(8, Math.round(radius * 0.42)),
     labelWidth: Math.round(radius * 1.72),
   }))
 }
@@ -319,11 +405,27 @@ function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
   // 페널티 박스 (아래쪽 우리 골대)
   ctx.strokeRect(x + w * 0.22, y + h * 0.68, w * 0.56, h * 0.3)
   ctx.strokeRect(x + w * 0.37, y + h * 0.86, w * 0.26, h * 0.12)
-  const tokens = layoutMiniPitchTokens(match.quarters[quarter].positions, nameOf, w, h)
+  const pairs = match.quarters[quarter].pairs || []
+  const tokens = layoutMiniPitchTokens(match.quarters[quarter].positions, nameOf, w, h, pairs)
   for (const token of tokens) {
     const { id, name, guest, cx: relX, cy: relY, r: radius, fontSize, labelWidth } = token
     const cx = x + relX
     const cy = y + relY
+
+    // 교체 페어: 한 자리 안에 두 이름 (위/아래 반)
+    if (token.pairName) {
+      const baseColors = TOKEN_COLORS[guest ? 'guest' : GROUP.ATTENDING]
+      drawPairDisc(ctx, cx, cy, radius, name, token.subName || '', baseColors, [
+        '#7fe6d3',
+        '#0f766e',
+        '#03221e',
+      ])
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)'
+      ctx.lineWidth = 2
+      void id
+      continue
+    }
+
     const [light, dark, textColor] = TOKEN_COLORS[guest ? 'guest' : GROUP.ATTENDING]
     const grad = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.15, cx, cy, radius)
     grad.addColorStop(0, light)

@@ -1,5 +1,11 @@
 // 명단 업로드(밴드 참/불 반영) 테스트 — tests/regression.mjs 에서 불러 쓴다.
 
+import fs from 'node:fs'
+
+// 2026-12-14 사용자가 보낸 새 밴드 투표 캡처 (참 11 · 불 12 · 미참여 40)
+export const NEW_CAPTURE_IMAGE =
+  '/workspace/attachments/2026-12-14/IMG_5254-4a98fe80469f4d20bc02618cc0945953.jpg'
+
 export const VOTE_TEXT = `참 3 >
 박가선수, 나선수, 불참나
 불 2 >
@@ -97,7 +103,9 @@ export async function rosterImportTests(browser, ctx) {
   const ocrGuests = await ocrPage.page.$$eval('.bench .token[data-guest="true"]', (els) => els.length)
   check('OCR: 용병 9명 그대로', ocrGuests === 9, `guests=${ocrGuests}`)
   const ocrNames = await ocrPage.page.$$eval('.bench .token', (els) => els.map((e) => e.textContent.trim()))
-  check('OCR: 새 회원(준석·영훈·병주) 자동 추가', ['준석', '영훈', '병주'].every((n) => ocrNames.includes(n)), ocrNames.join(','))
+  // 2026-12-14: 한 글자 차이(원준 vs 원철)도 다른 회원으로 보고 새 말을 만든다
+  check('OCR: 새 회원(준석·영훈·원준·병주) 자동 추가',
+    ['준석', '영훈', '원준', '병주'].every((n) => ocrNames.includes(n)), ocrNames.join(','))
   check('OCR: 미참여 인원 미반영', !ocrNames.includes('강성구') && !ocrNames.includes('김학복'))
   check('OCR: 페이지 에러 없음', ocrPage.state.pageErrors.length === 0, ocrPage.state.pageErrors.join(' | '))
   await ocrPage.page.getByRole('button', { name: '되돌리기' }).click()
@@ -105,6 +113,80 @@ export async function rosterImportTests(browser, ctx) {
   check('OCR 반영도 되돌리기로 원복', (await exists(ocrPage.page, zoneToken('attending', 'att-4')))
     && (await exists(ocrPage.page, zoneToken('absent', 'abs-3'))))
   await ocrPage.context.close()
+
+  // ---- 새 밴드 캡처(2026-12-14 IMG_5254) 실제 OCR ----
+  // 참 11: 정민규·이정혁·방대두·장용석·고준석(98)·마춘페이·홍정우·이준희·박효균·오창훈·하성제
+  // 불 12: 조성윤·남창현·허성호·김영훈·윤석현·강순용·이원준·변병주·구범혁·서영현·남승태·황재성
+  // 미참여 인원 40 은 읽지 않는다. (줄바꿈으로 끊긴 '마춘페/이' '이원/준' 도 이어 붙여야 한다)
+  if (NEW_CAPTURE_IMAGE && fs.existsSync(NEW_CAPTURE_IMAGE)) {
+    console.log('\n-- 새 밴드 캡처 OCR (2026-12-14) --')
+    const EXPECT_ATTENDING = [
+      '민규', '정혁', '대두', '용석', '준석', '춘페이', '정우', '준희', '효균', '창훈', '성제',
+    ]
+    const EXPECT_ABSENT = [
+      '성윤', '창현', '성호', '영훈', '석현', '순용', '원준', '병주', '범혁', '영현', '승태', '재성',
+    ]
+    const newCapture = await makePage(browser, {
+      viewport: { width: 1280, height: 900 },
+      seed: realisticRoster(),
+    })
+    const startedNew = Date.now()
+    await newCapture.page.locator('[data-testid="import-open"]').click()
+    await newCapture.page.locator('[data-testid="import-file"]').setInputFiles(NEW_CAPTURE_IMAGE)
+    await newCapture.page.waitForSelector('.import-progress', { timeout: 15000 }).catch(() => {})
+    await newCapture.page
+      .waitForFunction('!document.querySelector(".import-modal")', null, { timeout: 240000 })
+      .catch(() => {})
+    const secondsNew = ((Date.now() - startedNew) / 1000).toFixed(1)
+    const toastNew = await toastText(newCapture.page)
+    check(`새 캡처 OCR → 참석 11 · 불참 12 반영 (${secondsNew}s)`,
+      toastNew.includes('참석 11') && toastNew.includes('불참 12'), toastNew)
+    const zoneNames = async (zone) =>
+      newCapture.page.$$eval(`[data-zone="${zone}"] .token:not([data-guest="true"]) .token-name`,
+        (els) => els.map((e) => e.textContent.trim()).sort())
+    const gotAtt = await zoneNames('attending')
+    const gotAbs = await zoneNames('absent')
+    // 투표에 적힌 11명은 모두 참석, 12명은 모두 불참이어야 한다.
+    // (투표에 없는 기존 명단은 그대로 둔다: 상민·용현 참석, 원철·회화·우성 불참)
+    const notAttending = EXPECT_ATTENDING.filter((n) => !gotAtt.includes(n))
+    const notAbsent = EXPECT_ABSENT.filter((n) => !gotAbs.includes(n))
+    check('새 캡처: 참석 11명 모두 참석 상태', notAttending.length === 0, notAttending.join(','))
+    check('새 캡처: 불참 12명 모두 불참 상태', notAbsent.length === 0, notAbsent.join(','))
+    check('새 캡처: 같은 이름이 양쪽에 없음',
+      EXPECT_ATTENDING.every((n) => !gotAbs.includes(n)) && EXPECT_ABSENT.every((n) => !gotAtt.includes(n)),
+      `att=${gotAtt.join(',')} abs=${gotAbs.join(',')}`)
+    check('새 캡처: 새 회원 4명(준석·영훈·원준·병주)', /새 회원 4/.test(toastNew), toastNew)
+    check('새 캡처: 괄호 이름 고준석(98) → 준석',
+      gotAtt.includes('준석') && !gotAtt.concat(gotAbs).some((n) => /[0-9()（）]/.test(n)),
+      gotAtt.join(','))
+    check('새 캡처: 줄바꿈으로 끊긴 이름 이어 붙임 (춘페이·원준)',
+      gotAtt.includes('춘페이') && gotAbs.includes('원준'), `${gotAtt.join(',')} | ${gotAbs.join(',')}`)
+    check('새 캡처: 새 회원 3명(준석·영훈·병주) 추가 + 원준',
+      ['준석', '영훈', '병주', '원준'].every((n) => gotAtt.concat(gotAbs).includes(n)))
+    const benchAll = await newCapture.page.$$eval('.bench .token .token-name', (els) =>
+      els.map((e) => e.textContent.trim()))
+    check('새 캡처: 미참여 인원 40명은 명단에 넣지 않음',
+      ['강성구', '김학복', '김한수', '박수민', '박재형', '문병운', '모재현', '명서현', '김태산',
+        '김우성', '김상민', '김무성', '권용현', '구세모', '고지웅', '강인한', 'Jihoor', '白仲基']
+        .every((n) => !benchAll.some((b) => b.includes(n))),
+      benchAll.join(','))
+    check('새 캡처: 용병 9명 그대로',
+      (await newCapture.page.locator('.bench .token[data-guest="true"]').count()) === 9)
+    check('새 캡처: 페이지 에러 없음', newCapture.state.pageErrors.length === 0,
+      newCapture.state.pageErrors.join(' | '))
+    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    await newCapture.page.screenshot({
+      path: '/workspace/downloads/tboard-newcapture-ocr-result.png',
+      fullPage: false,
+    })
+    // 되돌리기로 원복
+    await newCapture.page.getByRole('button', { name: '되돌리기' }).click()
+    await sleep(400)
+    check('새 캡처 OCR 반영도 되돌리기로 원복',
+      !(await exists(newCapture.page, zoneToken('attending', 'abs-0'))) ||
+        (await exists(newCapture.page, zoneToken('absent', 'att-4'))))
+    await newCapture.context.close()
+  }
 
   // ---- 모바일: 상단 바에 두 버튼이 함께 보이고, 시트에서 반영 ----
   console.log('\n-- 모바일 --')
