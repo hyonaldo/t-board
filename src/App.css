@@ -315,6 +315,35 @@ body,
   letter-spacing: 0.01em;
 }
 
+.order-edit-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.order-edit-btn:hover {
+  background: rgba(148, 163, 184, 0.22);
+  color: #f8fafc;
+}
+
+.order-edit-btn.is-editing {
+  background: rgba(59, 130, 246, 0.26);
+  border-color: rgba(96, 165, 250, 0.85);
+  color: #e0f2fe;
+}
+
+.group.is-order-edit {
+  background: rgba(59, 130, 246, 0.09);
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
 .badge {
   margin-left: auto;
   font-size: 11px;
@@ -1766,6 +1795,36 @@ body,
   color: #062e26;
   border-color: rgba(6, 46, 38, 0.55);
 }
+.token-on-pitch[data-badge]::after {
+  top: -4px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  font-size: 9px;
+  line-height: 11px;
+  border-width: 1.2px;
+}
+.pair-half { position: relative; }
+.pair-order {
+  position: absolute;
+  top: -4px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 2.5px;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #1e3a8a;
+  border: 1.2px solid rgba(30, 58, 138, 0.55);
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 10.5px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 2;
+}
+.pair-order-base { left: -3px; }
+.pair-order-sub { right: -3px; }
 
 /* 불참인데 오늘 기록이 남은 선수: 숫자·게이지 대신 조용한 '!' 경고 */
 .token-warn {

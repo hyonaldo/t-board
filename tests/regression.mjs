@@ -11,6 +11,7 @@
 // 동기화 API는 가로채서 가짜 상태로 대체한다. 운영 데이터는 건드리지 않는다(PUT 차단).
 
 import fs from 'node:fs'
+const DOWNLOAD_DIR = process.env.DOWNLOAD_DIR || (fs.existsSync('/workspace') ? '/workspace/downloads' : '/tmp/tboard-downloads')
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1435,8 +1436,8 @@ async function issue22MiniPitch(browser) {
     const file = await download.path()
     const buf = fs.readFileSync(file)
     size = { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
-    fs.mkdirSync('/workspace/downloads', { recursive: true })
-    fs.copyFileSync(file, '/workspace/downloads/tboard-issue22-share-1080.png')
+    fs.mkdirSync(DOWNLOAD_DIR, { recursive: true })
+    fs.copyFileSync(file, `${DOWNLOAD_DIR}/tboard-issue22-share-1080.png`)
   }
   check('#22 결과 이미지 크기 1080px', Boolean(size && size.width === 1080 && size.height > 800), JSON.stringify(size))
   await context.close()
@@ -1526,7 +1527,27 @@ async function featureOrderAndColor(browser) {
     playRgb[0] === 74 && playRgb[1] === 222 && playRgb[2] === 128, playColor)
   check('도착 순서 색과 출전 색이 다름', orderColor.color !== pitchBadge?.color)
 
-  // 순서 이동: a1(1번)을 g1(5번) 위로 끌어 놓는다
+  // 평소 모드: 참석 영역 안 드래그로 순서가 바뀌지 않는다(#27)
+  const fromNormal = await center(page, zoneToken('attending', 'a1'))
+  const toNormal = await center(page, zoneToken('attending', 'g1'))
+  await page.mouse.move(fromNormal.x, fromNormal.y)
+  await page.mouse.down()
+  await page.mouse.move(fromNormal.x, fromNormal.y + 30, { steps: 3 })
+  await page.mouse.move(toNormal.x + 10, toNormal.y + 8, { steps: 6 })
+  await page.mouse.up()
+  await sleep(500)
+  const afterNormal = await benchOrder()
+  check('평소 모드에서는 참석 영역 안 드래그로 순서 변경 불가',
+    JSON.stringify(afterNormal) === JSON.stringify(initial),
+    JSON.stringify(afterNormal))
+
+  // '순서' 편집 버튼으로 편집 모드 진입 후 순서 이동: a1(1번)을 g1(5번) 위로 끌어 놓는다
+  const editBtn = page.locator('[data-testid="order-edit-btn"]')
+  await editBtn.click()
+  await sleep(250)
+  check('순서 버튼 클릭 시 편집 모드 진입',
+    (await editBtn.getAttribute('aria-pressed')) === 'true')
+
   const from = await center(page, zoneToken('attending', 'a1'))
   const to = await center(page, zoneToken('attending', 'g1'))
   await page.mouse.move(from.x, from.y)
@@ -1534,9 +1555,9 @@ async function featureOrderAndColor(browser) {
   await page.mouse.move(from.x, from.y + 30, { steps: 3 })
   await page.mouse.move(to.x + 10, to.y + 8, { steps: 6 })
   await page.mouse.up()
-  await sleep(700)
+  await sleep(500)
   const moved = await benchOrder()
-  check('참석 영역 안 드래그로 순서 이동',
+  check('편집 모드에서 참석 영역 안 드래그로 순서 이동',
     JSON.stringify(moved.map(([id]) => id)) === JSON.stringify(['a2', 'g2', 'g10', 'g1', 'a1']),
     JSON.stringify(moved))
   check('이동 뒤에도 순번은 앞에서부터 1·2·3·4·5',
@@ -1545,7 +1566,11 @@ async function featureOrderAndColor(browser) {
   const toast = await toastText(page)
   check('순서 이동 안내 토스트', toast.includes('도착 순서'), toast)
 
-  // 서버(출석 순서)에 저장되고, 새로고침 뒤에도 유지된다
+  // 다시 눌러 저장(서버 동기화) — 새로고침 뒤에도 유지된다
+  await editBtn.click()
+  await sleep(700)
+  check('완료 클릭 시 편집 모드 종료',
+    (await editBtn.getAttribute('aria-pressed')) === 'false')
   const attendance = state.store.matches.get(date)?.match?.attendance || {}
   const serverOrder = Object.entries(attendance)
     .sort((a, b) => a[1] - b[1])
@@ -1569,15 +1594,19 @@ async function featureOrderAndColor(browser) {
   check('불참 영역은 기존 정렬 유지',
     JSON.stringify(absentOrder) === JSON.stringify(['gabs', 'abs1', 'abs2']), JSON.stringify(absentOrder))
 
-  // 작전판에 올린 선수는 숫자 대신 에너지칸으로 바뀐다 (1Q 출전 → 3칸)
+  // 작전판에 올린 선수는 도착 순서 고정 번호(작게)와 에너지칸(1Q 출전 → 3칸)을 함께 표시(#27)
   await dragTo(page, zoneToken('attending', 'a2'), await pitchPoint(page, 30, 60))
   const onPitch = await page.evaluate(() => {
     const el = document.querySelector('.pitch [data-player-id="a2"]')
-    return el ? { badge: el.getAttribute('data-badge'), energy: el.getAttribute('data-energy') } : null
+    return el
+      ? { badge: el.getAttribute('data-badge'), badgeKind: el.getAttribute('data-badge-kind'), energy: el.getAttribute('data-energy') }
+      : null
   })
-  check('필드에 올리면 숫자 대신 에너지칸(3칸)', onPitch?.badge === null && onPitch?.energy === '3', JSON.stringify(onPitch))
-  check('필드로 간 선수는 참석 순번에서 빠지고 나머지가 1부터 다시 매겨짐',
-    JSON.stringify((await benchOrder()).map(([, n]) => n)) === JSON.stringify(['1', '2', '3', '4']),
+  check('필드에 올려도 본인 도착 순서 번호(1)와 에너지칸(3칸) 함께 표시',
+    onPitch?.badge === '1' && onPitch?.badgeKind === 'order' && onPitch?.energy === '3',
+    JSON.stringify(onPitch))
+  check('필드로 간 선수가 빠져도 벤치 나머지 번호가 당겨지지 않음(2·3·4·5)',
+    JSON.stringify((await benchOrder()).map(([, n]) => n)) === JSON.stringify(['2', '3', '4', '5']),
     JSON.stringify(await benchOrder()))
   check('추가 기능: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()
@@ -1677,8 +1706,8 @@ async function featureEnergyGauge(browser) {
     check(`${label}: 게이지는 말 하단 중앙·폭의 절반 남짓`,
       full && !full.overlapName && full.centered && full.atBottom && full.ratio >= 0.4 && full.ratio <= 0.75,
       JSON.stringify(full))
-    check(`${label}: 작전판 말에는 숫자 배지가 없다`,
-      full?.energy !== null && (await page.locator('.pitch .token[data-badge]').count()) === 0)
+    check(`${label}: 작전판 말에도 도착 순서 고정 번호가 표시된다`,
+      full?.energy !== null && (await page.locator('.pitch .token[data-badge][data-badge-kind="order"]').count()) === 5)
     const benchToken = await page.evaluate(() => {
       const el = document.querySelector('[data-zone="attending"] .token')
       if (!el) return null
@@ -1699,11 +1728,11 @@ async function featureEnergyGauge(browser) {
     check(`${label}: 불참 말에는 게이지가 없다`,
       (await page.locator('[data-zone="absent"] .token .energy').count()) === 0)
 
-    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    fs.mkdirSync(DOWNLOAD_DIR, { recursive: true })
     await page.locator('.pitch').screenshot({
-      path: `/workspace/downloads/tboard-energy-${viewport.width}.png`,
+      path: `${DOWNLOAD_DIR}/tboard-energy-${viewport.width}.png`,
     })
-    check(`${label}: 스크린샷 저장`, fs.existsSync(`/workspace/downloads/tboard-energy-${viewport.width}.png`))
+    check(`${label}: 스크린샷 저장`, fs.existsSync(`${DOWNLOAD_DIR}/tboard-energy-${viewport.width}.png`))
     await context.close()
   }
 }
@@ -1806,8 +1835,8 @@ async function featureMatchStripTwoRows(browser) {
         m.dateField.width >= 60 && m.dateField.width <= 96, JSON.stringify(m.dateField))
     }
     check(`${label}: 페이지 에러 없음`, state.pageErrors.length === 0, state.pageErrors.join(' | '))
-    fs.mkdirSync('/workspace/downloads', { recursive: true })
-    await page.screenshot({ path: `/workspace/downloads/tboard-2row-${viewport.width}.png` })
+    fs.mkdirSync(DOWNLOAD_DIR, { recursive: true })
+    await page.screenshot({ path: `${DOWNLOAD_DIR}/tboard-2row-${viewport.width}.png` })
     await context.close()
   }
 }
@@ -2078,12 +2107,12 @@ async function featurePairTests(browser) {
       JSON.stringify(stored.positions.base) === JSON.stringify(stored.positions.sub),
       JSON.stringify([stored.positions.base, stored.positions.sub]))
 
-    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    fs.mkdirSync(DOWNLOAD_DIR, { recursive: true })
     await page.locator('.pitch').screenshot({
-      path: `/workspace/downloads/tboard-pair-${viewport.width}.png`,
+      path: `${DOWNLOAD_DIR}/tboard-pair-${viewport.width}.png`,
     })
     await page.screenshot({
-      path: `/workspace/downloads/tboard-pair-full-${viewport.width}.png`,
+      path: `${DOWNLOAD_DIR}/tboard-pair-full-${viewport.width}.png`,
       fullPage: false,
     })
 
@@ -2163,9 +2192,9 @@ async function featurePairTests(browser) {
       (await playCell(page, '상민')) === '1Q', String(await playCell(page, '상민')))
     check(`${label}: 페이지 에러 없음`, state.pageErrors.length === 0, state.pageErrors.join(' | '))
 
-    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    fs.mkdirSync(DOWNLOAD_DIR, { recursive: true })
     await page.locator('.pitch').screenshot({
-      path: `/workspace/downloads/tboard-pair-detached-${viewport.width}.png`,
+      path: `${DOWNLOAD_DIR}/tboard-pair-detached-${viewport.width}.png`,
     })
     await context.close()
   }
@@ -2296,8 +2325,8 @@ async function featurePairAllQuarters(browser) {
   const download = await dl
   const path = await download.path()
   const size = path ? fs.statSync(path).size : 0
-  fs.mkdirSync('/workspace/downloads', { recursive: true })
-  if (path) fs.copyFileSync(path, '/workspace/downloads/tboard-pair-share-allquarters.png')
+  fs.mkdirSync(DOWNLOAD_DIR, { recursive: true })
+  if (path) fs.copyFileSync(path, `${DOWNLOAD_DIR}/tboard-pair-share-allquarters.png`)
   check('결과 이미지: 4쿼터 페어 포함 PNG 다운로드', size > 20000, `${size} bytes`)
   check('교체 페어 1~4쿼터: 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
   await context.close()

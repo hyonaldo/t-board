@@ -174,9 +174,10 @@ export async function rosterImportTests(browser, ctx) {
       (await newCapture.page.locator('.bench .token[data-guest="true"]').count()) === 9)
     check('새 캡처: 페이지 에러 없음', newCapture.state.pageErrors.length === 0,
       newCapture.state.pageErrors.join(' | '))
-    fs.mkdirSync('/workspace/downloads', { recursive: true })
+    const dlDir = process.env.DOWNLOAD_DIR || (fs.existsSync('/workspace') ? '/workspace/downloads' : '/tmp/tboard-downloads')
+    fs.mkdirSync(dlDir, { recursive: true })
     await newCapture.page.screenshot({
-      path: '/workspace/downloads/tboard-newcapture-ocr-result.png',
+      path: `${dlDir}/tboard-newcapture-ocr-result.png`,
       fullPage: false,
     })
     // 되돌리기로 원복

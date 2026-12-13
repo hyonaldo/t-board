@@ -22,6 +22,8 @@ function Group({
   badgeOf = null,
   energyOf = null,
   warnOf = null,
+  orderEdit = false,
+  headerAction = null,
 }) {
   const hover = hoverZone === zoneKey
   const accepts = canAccept ? canAccept() : true
@@ -44,14 +46,16 @@ function Group({
 
   return (
     <section
-      className={`group ${hover && accepts ? 'drop-hover' : ''} ${hover && !accepts ? 'drop-blocked' : ''}`}
+      className={`group ${hover && accepts ? 'drop-hover' : ''} ${hover && !accepts ? 'drop-blocked' : ''} ${orderEdit ? 'is-order-edit' : ''}`}
       ref={zoneRef}
       data-zone={zoneKey}
+      data-order-edit={orderEdit ? 'true' : undefined}
       aria-label={title}
     >
       <div className="group-head">
         <span className={`dot ${dotClass}`} />
         <h2>{title}</h2>
+        {headerAction}
         {hover && accepts && dragging?.moved ? (
           <span className="drop-chip">놓으면 {title}</span>
         ) : (
@@ -83,6 +87,8 @@ export default function Bench({
   badgeMap,
   attendOrder,
   recordedIds,
+  orderEdit = false,
+  onToggleOrderEdit = null,
   children,
 }) {
   const bench = (group) => players.filter((p) => !p.pos && p.group === group)
@@ -96,13 +102,13 @@ export default function Bench({
   const dragGroup = dragPlayer?.group ?? null
   const canDrop = () => dragGroup !== null
 
-  // 참석 명단은 출석(도착) 순서대로 놓고, 말 위 숫자는 앞에서부터 1·2·3… (그 자리에서 다시 매긴다)
+  // 참석 명단은 출석(도착) 순서대로 놓고, 말 위 숫자는 전체 도착 순서(1·2·3…)로 선수별 고정한다.
+  // 필드에 올라간 선수가 벤치에서 빠져도 본인 번호는 유지되고 나머지 번호가 당겨지지 않는다(#27).
   const attending = bench(GROUP.ATTENDING)
   const orderedAttending = [...attending].sort(
     (a, b) => (attendOrder?.[a.id] ?? 9999) - (attendOrder?.[b.id] ?? 9999),
   )
-  const orderBadge = new Map(orderedAttending.map((p, i) => [p.id, String(i + 1)]))
-  const orderOf = (id) => orderBadge.get(id)
+  const orderOf = (id) => (attendOrder?.[id] != null ? String(attendOrder[id]) : null)
   // 참석 말: 상단 도착 순서(흰 숫자) + 하단 4칸 에너지(남은 출전 여유 = 4 - 출전Q)
   const energyOf = (id) => Math.max(0, Math.min(4, 4 - Number(badgeMap[id] || 0)))
 
@@ -128,6 +134,21 @@ export default function Bench({
         badgeKind="order"
         badgeOf={orderOf}
         energyOf={energyOf}
+        orderEdit={orderEdit}
+        headerAction={
+          onToggleOrderEdit ? (
+            <button
+              type="button"
+              className={`order-edit-btn ${orderEdit ? 'is-editing' : ''}`}
+              data-testid="order-edit-btn"
+              aria-pressed={orderEdit}
+              onClick={onToggleOrderEdit}
+              title={orderEdit ? '도착 순서 저장' : '도착 순서 편집'}
+            >
+              {orderEdit ? '완료' : '순서'}
+            </button>
+          ) : null
+        }
       />
       <Group
         zoneKey="absent"
