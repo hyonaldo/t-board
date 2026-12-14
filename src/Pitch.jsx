@@ -2,7 +2,7 @@ import { GROUP, posYToScreenY } from './board'
 import Token, { PairToken } from './Token'
 
 // 우리 진영(하프 코트) 작전판 — 아래가 우리 골대, 위가 하프라인
-function PitchLines() {
+function PitchLines({ gkHighlight = false }) {
   const LINE = 'rgba(255,255,255,0.86)'
   const sw = 4
   return (
@@ -46,6 +46,14 @@ function PitchLines() {
 
       {/* 페널티 박스 */}
       <rect x="149.1" y="354.7" width="381.8" height="156.3" fill="none" stroke={LINE} strokeWidth={sw} />
+      {/* 골키퍼 자리(골 에어리어) 표시 — 은은한 보라 음영 + 작은 GK 라벨.
+          말을 끌고 있을 때는 조금 더 진하게 보여 '여기에 놓으면 골키퍼'를 알린다. */}
+      <g className={`gk-zone ${gkHighlight ? 'is-highlight' : ''}`} data-gk-zone="true">
+        <rect x="256.6" y="462.2" width="166.8" height="45.5" rx="7" className="gk-zone-fill" />
+        <text x="270" y="490" className="gk-zone-label" textAnchor="start">
+          GK
+        </text>
+      </g>
       {/* 골 에어리어 */}
       <rect x="253.25" y="458.9" width="173.5" height="52.1" fill="none" stroke={LINE} strokeWidth={sw} />
       {/* 페널티 스팟 */}
@@ -82,6 +90,7 @@ export default function Pitch({
   onBackgroundPointerDown,
   badgeMap = {},
   gkId = null,
+  gkZoneHighlight = false,
   children,
 }) {
   const onPitch = players.filter((p) => p.pos)
@@ -101,7 +110,7 @@ export default function Pitch({
     >
       <div className="pitch" ref={pitchRef} onPointerDown={onBackgroundPointerDown}>
         <div className="pitch-turf" aria-hidden="true" />
-        <PitchLines />
+        <PitchLines gkHighlight={gkZoneHighlight} />
 
         <div className="zone-labels" aria-hidden="true">
           <span>공격</span>

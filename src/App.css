@@ -470,6 +470,35 @@ body,
   border-color: rgba(250, 232, 255, 0.95);
 }
 
+/* 골 박스(골키퍼 자리) — 평소엔 은은하게, 말을 끌고 있을 때 살짝 진하게 */
+.gk-zone {
+  pointer-events: none;
+}
+
+.gk-zone-fill {
+  fill: rgba(168, 85, 247, 0.27);
+  stroke: rgba(216, 180, 254, 0.45);
+  stroke-width: 1.5;
+  transition: fill 0.15s ease, stroke 0.15s ease;
+}
+
+.gk-zone-label {
+  fill: rgba(240, 226, 255, 0.62);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  transition: fill 0.15s ease;
+}
+
+.gk-zone.is-highlight .gk-zone-fill {
+  fill: rgba(168, 85, 247, 0.42);
+  stroke: rgba(233, 213, 255, 0.8);
+}
+
+.gk-zone.is-highlight .gk-zone-label {
+  fill: rgba(248, 243, 255, 0.95);
+}
+
 .token-absent {
   background: radial-gradient(circle at 32% 28%, #7c8aa0, #3f4c5f 80%);
   color: #dfe7f0;

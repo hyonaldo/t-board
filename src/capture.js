@@ -1,10 +1,19 @@
 import { GROUP, fitTextToWidth, isGuestPlayer, posYToScreenY } from './board.js'
-import { OWN_GOAL_ID, attendanceOrder, matchScore, playerTotals, quarterScore } from './record.js'
+import {
+  OWN_GOAL_ID,
+  activeGoalkeeperId,
+  attendanceOrder,
+  matchScore,
+  playerTotals,
+  quarterScore,
+} from './record.js'
 
 const TOKEN_COLORS = {
   [GROUP.ATTENDING]: ['#5b9bf8', '#1d4ed8', '#ffffff'],
   guest: ['#fcd34d', '#d97706', '#1f1300'],
   [GROUP.ABSENT]: ['#94a3b8', '#475569', '#f1f5f9'],
+  // 골키퍼 자리(출전 0) 선수 — 화면과 같은 보라 계열(#38)
+  gk: ['#c084fc', '#7e22ce', '#ffffff'],
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -131,7 +140,7 @@ export function drawZoneLabels(ctx, x, y, w, h) {
 }
 
 // 현재 작전판을 PNG blob으로 만든다.
-export async function buildBoardImageBlob(pitchEl, players) {
+export async function buildBoardImageBlob(pitchEl, players, gkId = null) {
   if (!pitchEl) throw new Error('작전판을 찾을 수 없습니다')
 
   const rect = pitchEl.getBoundingClientRect()
@@ -257,8 +266,10 @@ export async function buildBoardImageBlob(pitchEl, players) {
     }
 
     const [light, dark, textColor] =
-      TOKEN_COLORS[isGuestPlayer(p) && p.group !== GROUP.ABSENT ? 'guest' : p.group] ||
-      TOKEN_COLORS[GROUP.ATTENDING]
+      p.id === gkId
+        ? TOKEN_COLORS.gk
+        : TOKEN_COLORS[isGuestPlayer(p) && p.group !== GROUP.ABSENT ? 'guest' : p.group] ||
+          TOKEN_COLORS[GROUP.ATTENDING]
 
     ctx.save()
     ctx.shadowColor = 'rgba(0,0,0,0.45)'
@@ -301,8 +312,8 @@ export async function buildBoardImageBlob(pitchEl, players) {
   })
 }
 
-export async function saveBoardImage(pitchEl, players) {
-  const blob = await buildBoardImageBlob(pitchEl, players)
+export async function saveBoardImage(pitchEl, players, gkId = null) {
+  const blob = await buildBoardImageBlob(pitchEl, players, gkId)
   downloadBlob(blob, `T축구-작전판-${stamp()}.png`)
   return blob
 }
@@ -405,6 +416,15 @@ function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
   // 페널티 박스 (아래쪽 우리 골대)
   ctx.strokeRect(x + w * 0.22, y + h * 0.68, w * 0.56, h * 0.3)
   ctx.strokeRect(x + w * 0.37, y + h * 0.86, w * 0.26, h * 0.12)
+  // 골 박스(골키퍼 자리) 표시 — 화면과 같은 은은한 보라 음영 + 작은 GK 라벨(#38)
+  ctx.fillStyle = 'rgba(168, 85, 247, 0.24)'
+  ctx.fillRect(x + w * 0.37, y + h * 0.86, w * 0.26, h * 0.12)
+  ctx.fillStyle = 'rgba(240, 228, 255, 0.7)'
+  ctx.font = `800 ${Math.max(9, Math.round(h * 0.034))}px -apple-system, "Apple SD Gothic Neo", sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('GK', x + w * 0.5, y + h * 0.921)
+  const keeperId = activeGoalkeeperId(match, quarter)
   const pairs = match.quarters[quarter].pairs || []
   const tokens = layoutMiniPitchTokens(match.quarters[quarter].positions, nameOf, w, h, pairs)
   for (const token of tokens) {
@@ -426,7 +446,8 @@ function drawMiniPitch(ctx, x, y, w, h, match, roster, quarter) {
       continue
     }
 
-    const [light, dark, textColor] = TOKEN_COLORS[guest ? 'guest' : GROUP.ATTENDING]
+    const [light, dark, textColor] =
+      id === keeperId ? TOKEN_COLORS.gk : TOKEN_COLORS[guest ? 'guest' : GROUP.ATTENDING]
     const grad = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.15, cx, cy, radius)
     grad.addColorStop(0, light)
     grad.addColorStop(1, dark)
