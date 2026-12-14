@@ -3,6 +3,7 @@ import assert from 'node:assert'
 import { fitTextToWidth } from '../src/board.js'
 import {
   OWN_GOAL_ID,
+  activeGoalkeeperId,
   applyPlayersToRecord,
   badgeMap,
   breakPair,
@@ -504,6 +505,125 @@ check('도착순서: 1등 도착 선수 이름 · 골 순위 정렬은 그대로
   const rows = seasonStats(matches, roster)
   assert.deepEqual(rows.map((r) => r.id), ['a', 'b', 'c']) // 골 → 출전 → 이름 순
   assert.deepEqual(firstArrivalNames(emptyMatch('2026-03-09'), roster), [])
+})
+
+// ---- #38: 벤치(참석/불참)에서 골 박스로 바로 놓으면 그 선수가 골키퍼(GK·0Q) ----
+function keeperRoster() {
+  return [
+    { id: 'old', name: '기존키퍼', guest: false, hidden: false },
+    { id: 'bench', name: '벤치선수', guest: false, hidden: false },
+    { id: 'abs1', name: '불참선수', guest: false, hidden: false },
+  ]
+}
+
+check('#38 골 박스에 이미 한 명 있어도 방금 놓은 선수가 골키퍼(0Q)가 된다', () => {
+  const roster = keeperRoster()
+  const match = emptyMatch('2026-12-14')
+  match.attendance = { old: 1, bench: 2 }
+  match.quarters[0].positions = { old: { x: 50, y: 96 } }
+  const prev = normalizeMatch(match, match.date)
+  // 지정이 없을 때(예전 규칙)는 골문 중앙에 가까운 기존 선수가 골키퍼
+  assert.equal(goalkeeperId(prev, 0), 'old')
+
+  // 참석 명단에서 골 박스 왼쪽으로 바로 끌어다 놓은 경우
+  const players = playersFromMatch(roster, prev, 0).map((p) =>
+    p.id === 'bench' ? { ...p, pos: { x: 44, y: 95 } } : p,
+  )
+  const next = applyPlayersToRecord(roster, prev, players, 0, { keeper: 'bench' })
+  assert.equal(next.match.quarters[0].keeper, 'bench')
+  assert.equal(goalkeeperId(next.match, 0), 'bench')
+  assert.equal(activeGoalkeeperId(next.match, 0), 'bench')
+  assert.equal(playValue(next.match, 0, 'bench'), 0)
+  assert.equal(playValue(next.match, 0, 'old'), 1) // 이전 골키퍼는 다시 1Q
+})
+
+check('#38 불참 선수를 골 박스로 바로 놓으면 참석 + 골키퍼(0Q)가 된다', () => {
+  const roster = keeperRoster()
+  const match = emptyMatch('2026-12-14')
+  match.quarters[0].positions = {}
+  const prev = normalizeMatch(match, match.date)
+  const players = playersFromMatch(roster, prev, 0).map((p) =>
+    p.id === 'abs1' ? { ...p, group: 'attending', pos: { x: 58, y: 94 } } : p,
+  )
+  const next = applyPlayersToRecord(roster, prev, players, 0, { keeper: 'abs1' })
+  assert.equal(next.match.attendance.abs1 != null, true)
+  assert.equal(goalkeeperId(next.match, 0), 'abs1')
+  assert.equal(playValue(next.match, 0, 'abs1'), 0)
+  assert.equal(activeGoalkeeperId(next.match, 0), 'abs1')
+})
+
+check('#38 골 박스에서 벗어나거나 벤치로 돌아가면 골키퍼 지정이 풀린다', () => {
+  const roster = keeperRoster()
+  const match = emptyMatch('2026-12-14')
+  match.attendance = { old: 1, bench: 2 }
+  match.quarters[0].positions = { old: { x: 50, y: 96 }, bench: { x: 44, y: 95 } }
+  match.quarters[0].keeper = 'bench'
+  const prev = normalizeMatch(match, match.date)
+  assert.equal(goalkeeperId(prev, 0), 'bench')
+
+  // 골키퍼를 골 박스 밖(수비 라인)으로 끌어올린 경우
+  const moved = playersFromMatch(roster, prev, 0).map((p) =>
+    p.id === 'bench' ? { ...p, pos: { x: 44, y: 80 } } : p,
+  )
+  const up = applyPlayersToRecord(roster, prev, moved, 0)
+  assert.equal(up.match.quarters[0].keeper, undefined)
+  assert.equal(playValue(up.match, 0, 'bench'), 1)
+  // 지정이 풀리면 예전 규칙으로 돌아간다 — 골 박스에 남은 선수가 골키퍼
+  assert.equal(activeGoalkeeperId(up.match, 0), 'old')
+  assert.equal(playValue(up.match, 0, 'old'), 0)
+
+  // 벤치로 돌아간 경우
+  const benched = playersFromMatch(roster, prev, 0).map((p) =>
+    p.id === 'bench' ? { ...p, pos: null } : p,
+  )
+  const back = applyPlayersToRecord(roster, prev, benched, 0)
+  assert.equal(back.match.quarters[0].keeper, undefined)
+  assert.equal(goalkeeperId(back.match, 0), 'old')
+})
+
+check('#38 저장된 골키퍼 지정도 자리를 벗어나면 normalizeMatch 가 지운다', () => {
+  const away = emptyMatch('2026-12-14')
+  away.quarters[1].positions = { gk: { x: 50, y: 80 } }
+  away.quarters[1].keeper = 'gk'
+  assert.equal(normalizeMatch(away, '2026-12-14').quarters[1].keeper, undefined)
+
+  const outside = emptyMatch('2026-12-14')
+  outside.quarters[1].positions = { gk: { x: 30, y: 96 } } // 골 박스 왼쪽 밖
+  outside.quarters[1].keeper = 'gk'
+  assert.equal(normalizeMatch(outside, '2026-12-14').quarters[1].keeper, undefined)
+
+  const noPos = emptyMatch('2026-12-14')
+  noPos.quarters[1].keeper = 'ghost' // 배치 없는 선수
+  assert.equal(normalizeMatch(noPos, '2026-12-14').quarters[1].keeper, undefined)
+
+  const wrongType = emptyMatch('2026-12-14')
+  wrongType.quarters[1].positions = { gk: { x: 50, y: 96 } }
+  wrongType.quarters[1].keeper = { id: 'gk' }
+  assert.equal(normalizeMatch(wrongType, '2026-12-14').quarters[1].keeper, undefined)
+})
+
+check('#38 교체 페어로 묶인 선수는 골키퍼가 아니다(각 0.5Q)', () => {
+  const match = emptyMatch('2026-12-14')
+  match.attendance = { a: 1, b: 2 }
+  match.quarters[0].positions = { a: { x: 50, y: 96 } }
+  match.quarters[0].keeper = 'a'
+  const paired = formPair(match, 0, 'a', 'b')
+  assert.equal(paired.quarters[0].keeper, undefined)
+  assert.equal(playValue(paired, 0, 'a'), 0.5)
+  assert.equal(playValue(paired, 0, 'b'), 0.5)
+  assert.equal(activeGoalkeeperId(paired, 0), null)
+})
+
+check('#38 activeGoalkeeperId: 출전을 직접 지정해 0이 아니면 GK 색을 쓰지 않는다', () => {
+  const match = emptyMatch('2026-12-14')
+  match.attendance = { gk: 1 }
+  match.quarters[0].positions = { gk: { x: 50, y: 96 } }
+  match.quarters[0].keeper = 'gk'
+  match.quarters[0].playOverride = { gk: 1 }
+  const m = normalizeMatch(match, match.date)
+  assert.equal(goalkeeperId(m, 0), 'gk')
+  assert.equal(playValue(m, 0, 'gk'), 1)
+  assert.equal(activeGoalkeeperId(m, 0), null)
 })
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)

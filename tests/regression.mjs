@@ -2546,6 +2546,115 @@ async function seasonArrivalTests(browser) {
   await context.close()
 }
 
+// #38: 벤치(참석/불참)에서 골 박스로 바로 드롭하면 그 선수가 골키퍼(GK·보라·0Q)가 된다
+// - 골 박스에 이미 선수가 있어도, 드롭한 선수가 골키퍼를 넘겨받는다
+// - 골 박스 안에서는 교체 페어로 붙지 않는다(골 박스 = 골키퍼 의도)
+// - 골 박스 영역 표시(은은한 보라 음영 + GK 라벨)는 평소에도 보이고 드래그 중 더 진해진다
+async function featureGkBenchDrop(browser) {
+  console.log('\n== #38 벤치→골 박스(GK) 드롭 ==')
+  const seed = [
+    { id: 'old', name: '기존키퍼', group: 'attending', pos: { x: 50, y: 96 } },
+    { id: 'a1', name: '가선수', group: 'attending', pos: null },
+    { id: 'a2', name: '나선수', group: 'attending', pos: null },
+    { id: 'abs1', name: '불참가', group: 'absent', pos: null },
+  ]
+  const { context, page, state } = await makePage(browser, {
+    viewport: { width: 1280, height: 900 },
+    seed,
+  })
+  const row = (name) => page.locator('.record-table.players tbody tr', { hasText: name })
+  const playOf = async (name) => (await row(name).locator('.play-btn').innerText()).trim()
+  const gkOf = async (id) => page.locator(`.pitch [data-player-id="${id}"]`).getAttribute('data-gk')
+
+  // 골 박스 영역 표시: 은은한 보라 음영 + GK 라벨
+  const zoneInfo = await page.evaluate(() => {
+    const g = document.querySelector('.pitch svg [data-gk-zone="true"]')
+    const fill = g && g.querySelector('.gk-zone-fill')
+    const label = g && g.querySelector('.gk-zone-label')
+    return {
+      has: Boolean(g),
+      fill: fill ? getComputedStyle(fill).fill : '',
+      label: label ? label.textContent.trim() : '',
+    }
+  })
+  check('#38 골 박스 영역 표시(음영+GK 라벨)가 그려짐',
+    zoneInfo.has && zoneInfo.label === 'GK' && /rgba?\(168, 85, 247/.test(zoneInfo.fill),
+    JSON.stringify(zoneInfo))
+
+  // 드래그 중에는 영역이 조금 더 진해진다
+  const from = await center(page, zoneToken('attending', 'a1'))
+  const spot = await pitchPoint(page, 50, 70)
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move(from.x, from.y + 40, { steps: 6 })
+  await sleep(80)
+  await page.mouse.move(spot.x, spot.y, { steps: 10 })
+  await sleep(200)
+  const highlight = await page.evaluate(() => {
+    const g = document.querySelector('[data-gk-zone="true"]')
+    return { cls: g.className.baseVal, fill: getComputedStyle(g.querySelector('.gk-zone-fill')).fill }
+  })
+  // 참석 영역 위에게 놓아 드래그만 취소한다(작전판에 올리지 않는다)
+  const benchSpot = await zoneCenter(page, 'attending')
+  await page.mouse.move(benchSpot.x, benchSpot.y, { steps: 10 })
+  await sleep(100)
+  await page.mouse.up()
+  await sleep(400)
+  check('#38 말을 끌고 있을 때 골 박스 표시가 더 진해짐', /is-highlight/.test(highlight.cls), JSON.stringify(highlight))
+
+  // 1) 참석 명단에서 골 박스 왼쪽으로 바로 드롭 — 기존 골키퍼(old)가 있어도 방금 놓은 선수가 GK
+  await dragTo(page, zoneToken('attending', 'a1'), await pitchPoint(page, 44, 93))
+  check('#38 참석→골 박스: 방금 놓은 선수가 GK(보라) 표시',
+    (await gkOf('a1')) === 'true' &&
+      (await page.locator('.pitch [data-player-id="a1"]').evaluate((el) => el.classList.contains('token-gk'))),
+    JSON.stringify({ a1: await gkOf('a1') }))
+  check('#38 참석→골 박스: GK 안내 토스트', /GK 자리/.test(await toastText(page)), await toastText(page))
+  check('#38 참석→골 박스: 출전 0Q', (await playOf('가선수')) === '0Q', await playOf('가선수'))
+  // 원래 골키퍼는 다시 1Q 로 돌아간다 (이전에는 그 선수가 계속 GK 로 남았다)
+  check('#38 이전 골키퍼는 1Q 로 돌아가고 GK 색이 빠짐',
+    (await playOf('기존키퍼')) === '1Q' && (await gkOf('old')) === null,
+    JSON.stringify({ play: await playOf('기존키퍼'), gk: await gkOf('old') }))
+
+  // 2) 불참 명단에서 바로 드롭해도 참석 + GK
+  await dragTo(page, zoneToken('absent', 'abs1'), await pitchPoint(page, 58, 93))
+  check('#38 불참→골 박스: 참석으로 바뀌며 GK 표시 · 출전 0Q',
+    (await gkOf('abs1')) === 'true' && (await playOf('불참가')) === '0Q',
+    JSON.stringify({ gk: await gkOf('abs1'), play: await playOf('불참가') }))
+  check('#38 불참→골 박스: 이전 GK(a1)는 1Q', (await playOf('가선수')) === '1Q', await playOf('가선수'))
+
+  // 3) 지금 골키퍼와 같은 자리에 다시 드롭 — 교체 페어가 아니라 골키퍼 교체
+  await dragTo(page, zoneToken('attending', 'a2'), await pitchPoint(page, 58, 93))
+  const pairCount = await page.locator('.pitch [data-pair="true"]').count()
+  check('#38 골 박스 안에서는 교체 페어로 붙지 않는다', pairCount === 0, String(pairCount))
+  check('#38 골 박스에 겹쳐 놓으면 새로 놓은 선수가 GK',
+    (await gkOf('a2')) === 'true' && (await playOf('나선수')) === '0Q',
+    JSON.stringify({ gk: await gkOf('a2'), play: await playOf('나선수') }))
+
+  // 4) 골키퍼를 골 박스 밖으로 끌어내면 GK 자격이 풀린다
+  //    (같은 자리에 겹쳐 있는 비GK 말을 먼저 따로 보낸다)
+  await dragTo(page, pitchToken('abs1'), await pitchPoint(page, 20, 70))
+  await dragTo(page, pitchToken('a2'), await pitchPoint(page, 25, 62))
+  check('#38 골 박스 밖으로 옮기면 GK 표시 해제 · 출전 1Q',
+    (await gkOf('a2')) === null && (await playOf('나선수')) === '1Q',
+    JSON.stringify({ gk: await gkOf('a2'), play: await playOf('나선수') }))
+
+  // 5) 새로고침해도 골키퍼 지정이 서버·화면에 남는다 (필드의 선수를 골 박스로 놓고 확인)
+  await dragTo(page, pitchToken('a1'), await pitchPoint(page, 50, 92))
+  const beforeReload = await gkOf('a1')
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForSelector('.pitch .token', { timeout: 10000 })
+  await sleep(600)
+  check('#38 새로고침 뒤에도 GK 보라 표시 유지',
+    beforeReload === 'true' && (await gkOf('a1')) === 'true',
+    JSON.stringify({ before: beforeReload, after: await gkOf('a1') }))
+
+  check('#38 페이지 에러 없음', state.pageErrors.length === 0, state.pageErrors.join(' | '))
+  if (process.env.SHOT) {
+    await page.locator('.pitch').screenshot({ path: `${DOWNLOAD_DIR}/tboard-gk-zone.png` })
+  }
+  await context.close()
+}
+
 // ONLY=import 처럼 한 묶음만 돌려 디버깅할 수 있다 (배포 전에는 비워두고 전부 실행)
 const ONLY = process.env.ONLY || ''
 const run = (name) => !ONLY || ONLY === name
@@ -2563,6 +2672,7 @@ try {
   if (run('scroll')) await mobileScrollTests(browser)
   if (run('issues')) await issueTests(browser)
   if (run('pair')) await featurePairTests(browser)
+  if (run('gk')) await featureGkBenchDrop(browser)
   if (run('pairall')) await featurePairAllQuarters(browser)
   if (run('import')) await rosterImportTests(browser, {
     check,

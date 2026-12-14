@@ -15,14 +15,13 @@ import {
   screenYToPosY,
 } from './board'
 import {
+  activeGoalkeeperId,
   applyPlayersToRecord,
   breakPair,
   describeRemoteChange,
   diffPatch,
   emptyMatch,
   formPair,
-  goalkeeperId,
-  isGoalkeeper,
   isGoalkeeperPos,
   isValidDateKey,
   migrateLegacy,
@@ -30,7 +29,6 @@ import {
   normalizeRoster,
   attendanceOrder,
   badgeMap as buildBadgeMap,
-  playValue,
   recordedIds as buildRecordedIds,
   playersFromMatch,
   reorderAttendance,
@@ -493,7 +491,7 @@ export default function App() {
   )
 
   const commitPlayers = useCallback(
-    (updater, { undo = true } = {}) => {
+    (updater, { undo = true, keeper } = {}) => {
       const prevPlayers = playersRef.current
       const nextPlayers = typeof updater === 'function' ? updater(prevPlayers) : updater
       if (!Array.isArray(nextPlayers) || nextPlayers === prevPlayers) return
@@ -502,6 +500,7 @@ export default function App() {
         matchRef.current,
         nextPlayers,
         quarterRef.current,
+        { keeper },
       )
       commitApp(
         { roster: nextRoster, match: nextMatch, quarter: quarterRef.current, players: nextPlayers },
@@ -977,8 +976,17 @@ export default function App() {
 
       // 1) 작전판에 놓기 — 불참 선수는 자동으로 참석으로 바뀐다
       if (zone === 'pitch') {
+        const rect = pitchRef.current.getBoundingClientRect()
+        const pos = {
+          x: clampPitchX(((e.clientX - rect.left) / rect.width) * 100),
+          y: screenYToPosY(((e.clientY - rect.top) / rect.height) * 100),
+        }
+        // 골 박스(골 에어리어) 안에 놓으면 골키퍼 자리(#38).
+        // 골키퍼 자리에서는 교체 페어로 붙이지 않고, 놓은 선수를 그 쿼터 골키퍼로 지정한다.
+        // (골키퍼 자리에 이미 한 명이 있어도 방금 놓은 선수가 골키퍼가 된다)
+        const inGkBox = isGoalkeeperPos(pos)
         // 1-a) 이미 있는 말 위에 포개 놓으면 교체 페어 (한 자리에 2명, 각 0.5Q)
-        const target = player.pairWith ? null : pitchTokenAt(e.clientX, e.clientY, [current.id])
+        const target = inGkBox || player.pairWith ? null : pitchTokenAt(e.clientX, e.clientY, [current.id])
         if (target) {
           // 이미 2명이 짝인 자리에는 3명째를 받지 않는다 (원래 자리로 돌려보냄)
           if (target.subId) {
@@ -1004,22 +1012,20 @@ export default function App() {
           }
         }
 
-        const rect = pitchRef.current.getBoundingClientRect()
-        const xPct = ((e.clientX - rect.left) / rect.width) * 100
-        const yPct = ((e.clientY - rect.top) / rect.height) * 100
-        const pos = { x: clampPitchX(xPct), y: screenYToPosY(yPct) }
         const converted = player.group === GROUP.ABSENT
         // 교체 페어 말은 두 명 다 같은 자리로 옮긴다 (짧은 드래그 = 페어 통째로 이동)
-        commitPlayers((prev) =>
-          prev.map((p) =>
-            pairIds.includes(p.id)
-              ? { ...p, pos, group: GROUP.ATTENDING }
-              : p,
-          ),
+        commitPlayers(
+          (prev) =>
+            prev.map((p) =>
+              pairIds.includes(p.id)
+                ? { ...p, pos, group: GROUP.ATTENDING }
+                : p,
+            ),
+          { keeper: inGkBox && !player.pairWith ? player.id : undefined },
         )
         if (player.pairWith) {
           showToast(`✓ ${pairNames} · 교체 페어 이동`)
-        } else if (isGoalkeeper(matchRef.current, quarterRef.current, player.id)) {
+        } else if (inGkBox) {
           showToast(`⚠ ${player.name} · GK 자리 · 출전 0`, 2200)
         } else {
           showToast(converted ? `✓ ${player.name} · 불참 → 참석 · 필드 배치` : `✓ ${player.name} · 필드 배치`)
@@ -1482,10 +1488,7 @@ export default function App() {
   const countClass =
     onPitchCount === FIELD_TARGET ? 'count-exact' : onPitchCount > FIELD_TARGET ? 'count-over' : 'count-normal'
   const badgeMap = useMemo(() => buildBadgeMap(match), [match])
-  const gkId = useMemo(() => {
-    const id = goalkeeperId(match, quarter)
-    return id && playValue(match, quarter, id) === 0 ? id : null
-  }, [match, quarter])
+  const gkId = useMemo(() => activeGoalkeeperId(match, quarter), [match, quarter])
   // 불참 말의 '!' 경고: 오늘 기록(출전·골·어시)이 남은 선수
   const recordedIds = useMemo(() => buildRecordedIds(match), [match])
   recordedIdsRef.current = recordedIds
@@ -1710,6 +1713,7 @@ export default function App() {
           onPointerDown={startDrag}
           badgeMap={badgeMap}
           gkId={gkId}
+          gkZoneHighlight={Boolean(drag?.moved && hoverZone === 'pitch')}
         />
       </main>
 

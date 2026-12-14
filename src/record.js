@@ -90,12 +90,23 @@ function normalizeQuarter(q) {
   const pairs = normalizePairs(src.pairs, positions)
   // 한 자리에 두 명: 교체 선수 좌표를 기준선수 자리로 붙인다
   for (const [base, sub] of pairs) positions[sub] = { ...positions[base] }
+  // 골키퍼 지정(#38): 골 박스 안에 마지막으로 놓은 선수를 기억한다.
+  // 자리를 벗어났거나(박스 밖·벤치·불참) 교체 페어로 묶인 선수는 골키퍼가 아니다.
+  const pairedIds = new Set(pairs.flat())
+  const keeper =
+    typeof src.keeper === 'string' &&
+    positions[src.keeper] &&
+    !pairedIds.has(src.keeper) &&
+    isGoalkeeperPos(positions[src.keeper])
+      ? src.keeper
+      : null
   return {
     positions,
     opponentScore: clampInt(src.opponentScore, 0, 99),
     stats,
     playOverride,
     pairs,
+    ...(keeper ? { keeper } : {}),
   }
 }
 
@@ -247,7 +258,9 @@ export function playersFromMatch(roster, match, quarter) {
 // - 참석으로 새로 들어온 선수는 다음 출석 순서를 받는다.
 // - 불참이 되면 출석 순서와 현재 쿼터 배치가 지워진다(다른 쿼터 기록은 유지).
 // - players에 없는 선수는 숨김으로 본다(명단에서 지워도 과거 통계 이름 유지).
-export function applyPlayersToRecord(roster, match, players, quarter) {
+// keeper: 골 박스에 방금 놓은 선수 id(#38). 넘기면 그 선수를 이번 쿼터 골키퍼로 지정하고,
+// 넘기지 않으면 기존 지정을 그대로 둔다(자리를 벗어난 지정은 normalizeMatch 가 지운다).
+export function applyPlayersToRecord(roster, match, players, quarter, { keeper } = {}) {
   const byId = new Map(roster.map((r) => [r.id, { ...r }]))
   const nextMatch = normalizeMatch(match, match.date)
   const q = nextMatch.quarters[quarter]
@@ -283,6 +296,7 @@ export function applyPlayersToRecord(roster, match, players, quarter) {
       delete q.positions[r.id]
     }
   }
+  if (keeper) q.keeper = keeper
   // 배치를 잃은 선수의 교체 페어는 여기서 정리된다(짝만 남아 1Q 로 돌아간다).
   return { roster: [...byId.values()], match: normalizeMatch(nextMatch, nextMatch.date) }
 }
@@ -407,15 +421,27 @@ export function isGoalkeeperPos(pos) {
 }
 
 // 자동 출전 0은 한 쿼터에 한 명(골키퍼)에게만 적용한다.
-// 골키퍼 자리 안에서 골대 중앙(50, 100)에 가장 가까운 한 명을 고르고,
-// 거리가 같으면 출석 순서 → id 순으로 정해 항상 같은 결과가 나오게 한다.
+// 1) 골 박스에 마지막으로 놓은 선수(q.keeper, #38)를 먼저 본다.
+// 2) 지정이 없으면(예전 데이터·다른 기기 저장분) 예전 규칙대로 골키퍼 자리 안에서
+//    골대 중앙(50, 100)에 가장 가까운 한 명을 고른다. 거리가 같으면 출석 순서가 앞선 선수.
 export function goalkeeperId(match, quarter) {
   const q = match?.quarters?.[quarter]
   if (!q) return null
+  const { partnerOf } = pairInfo(match, quarter)
+  const designated = q.keeper
+  if (
+    typeof designated === 'string' &&
+    isGoalkeeperPos(q.positions?.[designated]) &&
+    !partnerOf.has(designated)
+  ) {
+    return designated
+  }
   let best = null
   let bestScore = Infinity
   for (const [id, pos] of Object.entries(q.positions || {})) {
     if (!isGoalkeeperPos(pos)) continue
+    // 교체 페어는 그 쿼터를 나눠 뛰므로(0.5Q) 골키퍼로 보지 않는다
+    if (partnerOf.has(id)) continue
     const dist = Math.hypot(pos.x - 50, (pos.y - 100) * 0.6)
     const tie = (Number(match.attendance?.[id]) || 999) * 0.001
     const score = dist + tie
@@ -425,6 +451,12 @@ export function goalkeeperId(match, quarter) {
     }
   }
   return best
+}
+
+// 화면에서 보라색(GK)으로 표시할 골키퍼 — 출전이 0으로 계산되는 골키퍼 자리 선수.
+export function activeGoalkeeperId(match, quarter) {
+  const id = goalkeeperId(match, quarter)
+  return id && playValue(match, quarter, id) === 0 ? id : null
 }
 
 export function isGoalkeeper(match, quarter, id) {

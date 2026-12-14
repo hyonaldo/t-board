@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { buildBoardImageBlob, buildShareImageBlob, downloadBlob } from './capture'
-import { reportText } from './record'
+import { activeGoalkeeperId, reportText } from './record'
 
 // ⋯ > 이미지 저장 확장: 결과 그림 미리보기 + [결과 이미지 저장] 하나로 공유/다운로드
 export default function ShareDialog({ match, roster, quarter, pitchRef, players, onClose, showToast }) {
@@ -14,7 +14,7 @@ export default function ShareDialog({ match, roster, quarter, pitchRef, players,
     let url = ''
     setBusy(true)
     const build = onlyQuarter
-      ? buildBoardImageBlob(pitchRef.current, players)
+      ? buildBoardImageBlob(pitchRef.current, players, activeGoalkeeperId(match, quarter))
       : buildShareImageBlob(match, roster)
     build
       .then((blob) => {
