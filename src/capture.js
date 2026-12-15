@@ -85,6 +85,18 @@ function dateLabel() {
   return `${now.getFullYear()}. ${pad(now.getMonth() + 1)}. ${pad(now.getDate())}. (${week}) ${pad(now.getHours())}:${pad(now.getMinutes())} 기준`
 }
 
+export function formatBoardDateLabel(matchDate, quarter = null) {
+  if (typeof matchDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(matchDate)) {
+    const [y, m, d] = matchDate.split('-').map(Number)
+    const dt = new Date(y, m - 1, d)
+    const week = ['일', '월', '화', '수', '목', '금', '토'][dt.getDay()]
+    const pad = (n) => String(n).padStart(2, '0')
+    const qPart = typeof quarter === 'number' && quarter >= 0 ? ` · ${quarter + 1}쿼터` : ''
+    return `${y}. ${pad(m)}. ${pad(d)}. (${week})${qPart}`
+  }
+  return dateLabel()
+}
+
 function stamp(now = new Date()) {
   const pad = (n) => String(n).padStart(2, '0')
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
@@ -140,7 +152,7 @@ export function drawZoneLabels(ctx, x, y, w, h) {
 }
 
 // 현재 작전판을 PNG blob으로 만든다.
-export async function buildBoardImageBlob(pitchEl, players, gkId = null) {
+export async function buildBoardImageBlob(pitchEl, players, gkId = null, options = {}) {
   if (!pitchEl) throw new Error('작전판을 찾을 수 없습니다')
 
   const rect = pitchEl.getBoundingClientRect()
@@ -184,7 +196,7 @@ export async function buildBoardImageBlob(pitchEl, players, gkId = null) {
 
   ctx.fillStyle = '#8ea0b5'
   ctx.font = `500 ${Math.round(titleSize * 0.55)}px -apple-system, "Apple SD Gothic Neo", sans-serif`
-  ctx.fillText(dateLabel(), textX, headerH / 2 + titleSize * 0.62)
+  ctx.fillText(formatBoardDateLabel(options?.matchDate, options?.quarter), textX, headerH / 2 + titleSize * 0.62)
 
   const onPitch = players.filter((p) => p.pos)
   // 필드 자리 수: 교체 페어 2명은 1자리 (화면 카운터와 같은 기준)

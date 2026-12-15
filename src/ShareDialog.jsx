@@ -14,7 +14,10 @@ export default function ShareDialog({ match, roster, quarter, pitchRef, players,
     let url = ''
     setBusy(true)
     const build = onlyQuarter
-      ? buildBoardImageBlob(pitchRef.current, players, activeGoalkeeperId(match, quarter))
+      ? buildBoardImageBlob(pitchRef.current, players, activeGoalkeeperId(match, quarter), {
+          matchDate: match.date,
+          quarter,
+        })
       : buildShareImageBlob(match, roster)
     build
       .then((blob) => {

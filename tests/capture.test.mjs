@@ -1,6 +1,6 @@
 // 결과 이미지(미니 작전판) 단위 테스트 — 말이 서로 겹쳐 이름이 가려지지 않는지(#22).
 import assert from 'node:assert'
-import { layoutMiniPitchTokens } from '../src/capture.js'
+import { formatBoardDateLabel, layoutMiniPitchTokens } from '../src/capture.js'
 
 let passed = 0
 let failed = 0
@@ -105,6 +105,12 @@ check('교체 페어: 미니 작전판에서도 한 자리로 그린다 (두 이
   // 나머지 자리 간격은 그대로 확보된다
   const min = minPairDistance(tokens)
   assert(min >= tokens[0].r * 2 - 1, `min distance ${min.toFixed(1)}`)
+})
+
+check('QA#3 formatBoardDateLabel: 현재 쿼터 작전판 헤더에 오늘이 아닌 경기 날짜가 표시된다', () => {
+  assert.equal(formatBoardDateLabel('2026-12-05', 0), '2026. 12. 05. (토) · 1쿼터')
+  assert.equal(formatBoardDateLabel('2026-12-05', 2), '2026. 12. 05. (토) · 3쿼터')
+  assert.equal(formatBoardDateLabel('2026-12-05'), '2026. 12. 05. (토)')
 })
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)
