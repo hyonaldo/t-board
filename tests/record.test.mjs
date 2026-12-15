@@ -14,6 +14,7 @@ import {
   emptyMatch,
   goalkeeperId,
   isGoalkeeper,
+  isMatchEmpty,
   migrateLegacy,
   normalizeMatch,
   playTotal,
@@ -614,16 +615,40 @@ check('#38 교체 페어로 묶인 선수는 골키퍼가 아니다(각 0.5Q)', 
   assert.equal(activeGoalkeeperId(paired, 0), null)
 })
 
-check('#38 activeGoalkeeperId: 출전을 직접 지정해 0이 아니면 GK 색을 쓰지 않는다', () => {
+check('QA#4 activeGoalkeeperId: GK 출전을 수동 0.5/1로 바꿔도 위치 기준으로 GK 보라색을 유지한다', () => {
   const match = emptyMatch('2026-12-14')
   match.attendance = { gk: 1 }
   match.quarters[0].positions = { gk: { x: 50, y: 96 } }
   match.quarters[0].keeper = 'gk'
-  match.quarters[0].playOverride = { gk: 1 }
+  match.quarters[0].playOverride = { gk: 0.5 }
   const m = normalizeMatch(match, match.date)
   assert.equal(goalkeeperId(m, 0), 'gk')
+  assert.equal(playValue(m, 0, 'gk'), 0.5)
+  assert.equal(activeGoalkeeperId(m, 0), 'gk')
+
+  m.quarters[0].playOverride = { gk: 1 }
   assert.equal(playValue(m, 0, 'gk'), 1)
-  assert.equal(activeGoalkeeperId(m, 0), null)
+  assert.equal(activeGoalkeeperId(m, 0), 'gk')
+})
+
+check('QA#2 isMatchEmpty: 빈 경기는 true, 편집(상대팀·출석·배치·득점 등)이 있으면 false', () => {
+  const empty = emptyMatch('2026-12-05')
+  assert.equal(isMatchEmpty(empty), true)
+  assert.equal(isMatchEmpty(null), true)
+
+  const withOpp = { ...emptyMatch('2026-12-05'), opponent: 'FC상대' }
+  assert.equal(isMatchEmpty(withOpp), false)
+
+  const withAttend = { ...emptyMatch('2026-12-05'), attendance: { p1: 1 } }
+  assert.equal(isMatchEmpty(withAttend), false)
+
+  const withPos = emptyMatch('2026-12-05')
+  withPos.quarters[0].positions = { p1: { x: 50, y: 50 } }
+  assert.equal(isMatchEmpty(withPos), false)
+
+  const withScore = emptyMatch('2026-12-05')
+  withScore.quarters[1].opponentScore = 1
+  assert.equal(isMatchEmpty(withScore), false)
 })
 
 console.log(`\n결과: ${passed} 통과, ${failed} 실패`)

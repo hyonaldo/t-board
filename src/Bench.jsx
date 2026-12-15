@@ -134,7 +134,7 @@ export default function Bench({
         zoneKey="attending"
         title="참석"
         dotClass="dot-attending"
-        emptyText="참석 명단이 비었습니다"
+        emptyText={totals.attending > 0 ? '전원 출전 중' : '참석 명단이 비었습니다'}
         players={orderedAttending}
         total={totals.attending}
         onField={onField(GROUP.ATTENDING)}

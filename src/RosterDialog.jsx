@@ -2,7 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { GROUP, MAX_NAME_LENGTH, isGuestPlayer, sortByName } from './board'
 
 // 선수 말 추가·이름 변경·삭제
-export default function RosterDialog({ players, hiddenPlayers = [], onAdd, onRename, onDelete, onRestore, onClose }) {
+export default function RosterDialog({
+  players,
+  hiddenPlayers = [],
+  onAdd,
+  onRename,
+  onToggleGroup,
+  onDelete,
+  onRestore,
+  onClose,
+}) {
   const [name, setName] = useState('')
   const [guest, setGuest] = useState(false)
   const [editingId, setEditingId] = useState(null)
@@ -106,9 +115,15 @@ export default function RosterDialog({ players, hiddenPlayers = [], onAdd, onRen
                   <span className={`roster-dot ${p.group === GROUP.ABSENT ? 'absent' : isGuestPlayer(p) ? 'guest' : 'attending'}`} />
                   <span className="roster-name">{p.name}</span>
                   {isGuestPlayer(p) && <span className="chip chip-guest">용병</span>}
-                  <span className={`chip ${p.group === GROUP.ABSENT ? 'chip-absent' : 'chip-attending'}`}>
+                  <button
+                    type="button"
+                    className={`chip chip-toggle ${p.group === GROUP.ABSENT ? 'chip-absent' : 'chip-attending'}`}
+                    onClick={() => onToggleGroup?.(p)}
+                    title="클릭하여 참석/불참 전환"
+                    aria-label={`${p.name} ${p.group === GROUP.ABSENT ? '불참 — 클릭해 참석으로 변경' : '참석 — 클릭해 불참으로 변경'}`}
+                  >
                     {p.group === GROUP.ABSENT ? '불참' : p.pos ? '필드' : '참석'}
-                  </span>
+                  </button>
                   <button type="button" className="mini-btn" onClick={() => startEdit(p)}>
                     이름
                   </button>

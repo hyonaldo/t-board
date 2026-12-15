@@ -2176,3 +2176,41 @@ body,
   .match-date-field { width: 76px; }
   .quarter-chip { padding: 4px 5px; }
 }
+
+/* 앱 내 확인 모달 (window.confirm 대체) */
+.confirm-backdrop {
+  z-index: 1200;
+}
+.confirm-modal {
+  max-width: 360px;
+}
+.confirm-message {
+  margin: 4px 0 18px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #cbd5e1;
+  word-break: keep-all;
+}
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.confirm-actions .mini-btn {
+  padding: 8px 14px;
+  font-size: 13px;
+}
+
+/* 선수 관리 창 참석↔불참 칩 클릭 전환 */
+button.chip-toggle {
+  cursor: pointer;
+  border: none;
+  font: inherit;
+  transition: transform 0.1s ease, filter 0.15s ease;
+}
+button.chip-toggle:hover {
+  filter: brightness(1.12);
+}
+button.chip-toggle:active {
+  transform: scale(0.95);
+}

@@ -39,6 +39,22 @@ export function emptyMatch(date) {
   }
 }
 
+export function isMatchEmpty(match) {
+  if (!match) return true
+  if (String(match.opponent || '').trim()) return false
+  if (Object.keys(match.attendance || {}).length > 0) return false
+  for (const q of match.quarters || []) {
+    if (!q) continue
+    if (Object.keys(q.positions || {}).length > 0) return false
+    if (Object.keys(q.stats || {}).length > 0) return false
+    if (Object.keys(q.playOverride || {}).length > 0) return false
+    if (Number(q.opponentScore) > 0) return false
+    if (Array.isArray(q.pairs) && q.pairs.length > 0) return false
+    if (q.keeper) return false
+  }
+  return true
+}
+
 const clampInt = (n, min, max) => Math.max(min, Math.min(max, Math.round(Number(n) || 0)))
 
 // 교체 페어(한 자리에 2명) 정리 규칙:
@@ -453,10 +469,9 @@ export function goalkeeperId(match, quarter) {
   return best
 }
 
-// 화면에서 보라색(GK)으로 표시할 골키퍼 — 출전이 0으로 계산되는 골키퍼 자리 선수.
+// 화면에서 보라색(GK)으로 표시할 골키퍼 — 골키퍼 위치 기준으로 유지(수동 출전 변경과 무관).
 export function activeGoalkeeperId(match, quarter) {
-  const id = goalkeeperId(match, quarter)
-  return id && playValue(match, quarter, id) === 0 ? id : null
+  return goalkeeperId(match, quarter)
 }
 
 export function isGoalkeeper(match, quarter, id) {
